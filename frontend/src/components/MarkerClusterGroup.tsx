@@ -1,11 +1,14 @@
 import { createElementObject, createLayerComponent, extendContext } from '@react-leaflet/core'
+import type { Layer, LayerGroup } from 'leaflet'
 import type { PropsWithChildren } from 'react'
-import L from 'leaflet'
-import 'leaflet.markercluster'
-import 'leaflet.markercluster/dist/MarkerCluster.css'
+import { MarkerClusterGroup as LeafletMarkerClusterGroup } from 'leaflet.markercluster'
 import { clusterPinIcon } from '../mapIcons'
 
-type Props = PropsWithChildren<L.MarkerClusterGroupOptions>
+interface ClusterLike {
+  getChildCount(): number
+}
+
+type Props = PropsWithChildren<Record<string, unknown> & { iconCreateFunction?: (cluster: ClusterLike) => unknown }>
 
 /**
  * Groups nearby child `<Marker>` pins into a single cluster badge that splits
@@ -20,15 +23,23 @@ type Props = PropsWithChildren<L.MarkerClusterGroupOptions>
  * Cluster badges default to `clusterPinIcon` (matches the app's own pin
  * styling, see mapIcons.ts) instead of leaflet.markercluster's stock grey/
  * yellow/orange circles - `MarkerCluster.Default.css`, which only supplies
- * those, is deliberately not imported. Callers can still override via
- * `iconCreateFunction`.
+ * those, is deliberately not imported. leaflet.markercluster v2 also dropped
+ * `MarkerCluster.css` (animations use the Web Animations API), so no plugin
+ * CSS is imported here. Callers can still override via `iconCreateFunction`.
+ *
+ * leaflet.markercluster v2 ships TS types targeting Leaflet 2.0; this project
+ * is on Leaflet 1.9/@types/leaflet, so we keep the wrapper's public surface
+ * narrow and cast the runtime instance to a Leaflet Layer for react-leaflet.
  */
-export const MarkerClusterGroup = createLayerComponent<L.MarkerClusterGroup, Props>(
+export const MarkerClusterGroup = createLayerComponent<Layer, Props>(
   ({ children: _children, ...options }, context) => {
-    const group = L.markerClusterGroup({
-      iconCreateFunction: (cluster) => clusterPinIcon(cluster.getChildCount()),
+    const group = new LeafletMarkerClusterGroup({
+      iconCreateFunction: (cluster: ClusterLike) => clusterPinIcon(cluster.getChildCount()),
       ...options,
-    })
-    return createElementObject(group, extendContext(context, { layerContainer: group }))
+    } as unknown as ConstructorParameters<typeof LeafletMarkerClusterGroup>[0])
+    return createElementObject(
+      group as unknown as Layer,
+      extendContext(context, { layerContainer: group as unknown as LayerGroup }),
+    )
   },
 )
