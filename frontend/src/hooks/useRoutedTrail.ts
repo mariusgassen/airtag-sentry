@@ -21,26 +21,21 @@ function keyOf(points: [number, number][]): string {
  * trail for other devices, which stays straight-line. */
 export function useRoutedTrail(points: [number, number][]): [number, number][] {
   const key = points.length > 1 ? keyOf(points) : ''
-  const [routed, setRouted] = useState<[number, number][] | null>(() => (key ? (routeCache.get(key) ?? null) : null))
+  const [routed, setRouted] = useState<{ key: string; points: [number, number][] | null }>(() => ({
+    key,
+    points: key ? (routeCache.get(key) ?? null) : null,
+  }))
 
   useEffect(() => {
-    if (!key) {
-      setRouted(null)
-      return
-    }
-    if (routeCache.has(key)) {
-      setRouted(routeCache.get(key) ?? null)
-      return
-    }
+    if (!key || routeCache.has(key)) return
     let cancelled = false
-    setRouted(null)
     getRoute(points)
       .then((result) => {
         routeCache.set(key, result)
-        if (!cancelled) setRouted(result)
+        if (!cancelled) setRouted({ key, points: result })
       })
       .catch(() => {
-        if (!cancelled) setRouted(null)
+        if (!cancelled) setRouted({ key, points: null })
       })
     return () => {
       cancelled = true
@@ -50,5 +45,7 @@ export function useRoutedTrail(points: [number, number][]): [number, number][] {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
-  return routed ?? points
+  if (!key) return points
+  if (routeCache.has(key)) return routeCache.get(key) ?? points
+  return (routed.key === key ? routed.points : null) ?? points
 }

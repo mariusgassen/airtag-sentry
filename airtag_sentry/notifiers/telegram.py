@@ -4,6 +4,8 @@ import requests
 
 
 class TelegramNotifier:
+    channel = "telegram"
+
     def __init__(self, bot_token: str, chat_id: str) -> None:
         self._url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
         self._chat_id = chat_id

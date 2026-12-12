@@ -138,11 +138,29 @@ def _settings(**overrides) -> AppSettings:
         ("stillstand_movement", "notify_on_stillstand_movement"),
         ("left_behind", "notify_on_left_behind"),
         ("autonomous_movement", "notify_on_autonomous_movement"),
+        ("low_battery", "notify_on_low_battery"),
     ],
 )
 def test_should_notify_reads_the_matching_settings_field(reason, field):
     assert tracker._should_notify(_settings(**{field: True}), reason) is True
     assert tracker._should_notify(_settings(**{field: False}), reason) is False
+
+
+def test_is_snoozed_checks_future_timestamp():
+    now = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+    assert tracker._is_snoozed(types.SimpleNamespace(alerts_snoozed_until=None), now) is False
+    assert (
+        tracker._is_snoozed(
+            types.SimpleNamespace(alerts_snoozed_until=now - dt.timedelta(minutes=1)), now
+        )
+        is False
+    )
+    assert (
+        tracker._is_snoozed(
+            types.SimpleNamespace(alerts_snoozed_until=now + dt.timedelta(minutes=1)), now
+        )
+        is True
+    )
 
 
 def _owner_location(recorded_at: dt.datetime) -> OwnerLocation:
@@ -937,4 +955,259 @@ def test_poll_airtag_batches_prior_report_queries_for_multiple_new_reports(monke
     assert fetch_before_calls == [t1, t2]
     assert len(recorded_alerts) == 1
     assert recorded_alerts[0].report_id == 3
+
+
+def test_poll_airtag_skips_alert_evaluation_when_snoozed(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from airtag_sentry.db import Report
+
+    t1 = dt.datetime(2026, 1, 1, 9, 0, tzinfo=dt.timezone.utc)
+    raw_reports = [
+        types.SimpleNamespace(
+            timestamp=t1, latitude=52.5, longitude=13.4, horizontal_accuracy=5.0, confidence=3, status=0b11_000000
+        ),
+    ]
+    inserted = [
+        Report(
+            id=2, airtag_id="keys", timestamp=t1, lat=52.5, lon=13.4, accuracy=5.0, confidence=3, battery_level="very_low"
+        ),
+    ]
+    account = MagicMock()
+    account.fetch_location_history.return_value = raw_reports
+
+    monkeypatch.setattr(tracker, "_load_key", lambda cfg, conn, airtag_id: object())
+    monkeypatch.setattr(tracker, "fetch_reports_before", lambda conn, airtag_id, ts: [])
+    monkeypatch.setattr(tracker, "count_reports", lambda conn, airtag_id: 1)
+    monkeypatch.setattr(tracker, "insert_reports", lambda conn, reports: inserted)
+    recorded_alerts = []
+    monkeypatch.setattr(tracker, "record_alert", lambda conn, alert: recorded_alerts.append(alert))
+    monkeypatch.setattr(tracker, "_geocode_new_points", lambda conn, pts: None)
+
+    airtag = types.SimpleNamespace(
+        id="keys",
+        name="Keys",
+        away_alert_enabled=True,
+        alerts_snoozed_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1),
+    )
+    tracker._poll_airtag(_fake_cfg(), account, airtag, object(), [], _settings(), None)
+
+    assert recorded_alerts == []
+
+
+def test_poll_airtag_low_battery_fires_once_on_transition(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from airtag_sentry.db import Report
+
+    t0 = dt.datetime(2026, 1, 1, 8, 0, tzinfo=dt.timezone.utc)
+    t1 = dt.datetime(2026, 1, 1, 9, 0, tzinfo=dt.timezone.utc)
+    t2 = dt.datetime(2026, 1, 1, 10, 0, tzinfo=dt.timezone.utc)
+    raw_reports = [
+        types.SimpleNamespace(
+            timestamp=t1, latitude=52.5, longitude=13.4, horizontal_accuracy=5.0, confidence=3, status=0b10_000000
+        ),
+        types.SimpleNamespace(
+            timestamp=t2, latitude=52.5, longitude=13.4, horizontal_accuracy=5.0, confidence=3, status=0b11_000000
+        ),
+    ]
+    inserted = [
+        Report(
+            id=2, airtag_id="keys", timestamp=t1, lat=52.5, lon=13.4, accuracy=5.0, confidence=3, battery_level="low"
+        ),
+        Report(
+            id=3, airtag_id="keys", timestamp=t2, lat=52.5, lon=13.4, accuracy=5.0, confidence=3, battery_level="very_low"
+        ),
+    ]
+    prior = [
+        Report(
+            id=1, airtag_id="keys", timestamp=t0, lat=52.5, lon=13.4, accuracy=5.0, confidence=3, battery_level="medium"
+        ),
+        inserted[0],
+    ]
+    account = MagicMock()
+    account.fetch_location_history.return_value = raw_reports
+
+    monkeypatch.setattr(tracker, "_load_key", lambda cfg, conn, airtag_id: object())
+    monkeypatch.setattr(
+        tracker,
+        "fetch_reports_before",
+        lambda conn, airtag_id, ts: [r for r in prior if r.timestamp < ts],
+    )
+    monkeypatch.setattr(tracker, "count_reports", lambda conn, airtag_id: 1)
+    monkeypatch.setattr(tracker, "insert_reports", lambda conn, reports: inserted)
+    recorded_alerts = []
+    monkeypatch.setattr(tracker, "record_alert", lambda conn, alert: recorded_alerts.append(alert))
+    monkeypatch.setattr(tracker, "get_or_fetch_geocode", lambda conn, lat, lon: GeocodeResult(address=None, poi_name=None))
+    sent = []
+    monkeypatch.setattr(tracker, "notify_all", lambda notifiers, title, msg, **_kw: sent.append((notifiers, title, msg)))
+    monkeypatch.setattr(tracker, "_geocode_new_points", lambda conn, pts: None)
+
+    class _TgNotifier:
+        channel = "telegram"
+
+    class _WpNotifier:
+        channel = "webpush"
+
+    tg, wp = _TgNotifier(), _WpNotifier()
+    airtag = types.SimpleNamespace(
+        id="keys",
+        name="Keys",
+        away_alert_enabled=False,
+        alerts_snoozed_until=None,
+        notify_telegram=True,
+        notify_webpush=False,
+    )
+    tracker._poll_airtag(_fake_cfg(), account, airtag, object(), [tg, wp], _settings(), None)
+
+    assert len(recorded_alerts) == 1
+    assert recorded_alerts[0].reason == "low_battery"
+    assert recorded_alerts[0].report_id == 2
+    assert len(sent) == 1
+    assert sent[0][0] == [tg]
+
+
+def test_poll_airtag_ignores_low_confidence_prior_in_away_check(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from airtag_sentry.db import Report
+
+    t0 = dt.datetime(2026, 1, 1, 8, 0, tzinfo=dt.timezone.utc)
+    t1 = dt.datetime(2026, 1, 1, 9, 0, tzinfo=dt.timezone.utc)
+    t2 = dt.datetime(2026, 1, 1, 10, 0, tzinfo=dt.timezone.utc)
+    raw_reports = [
+        types.SimpleNamespace(
+            timestamp=t2, latitude=52.51, longitude=13.4, horizontal_accuracy=5.0, confidence=3, status=0
+        ),
+    ]
+    inserted = [
+        Report(id=3, airtag_id="keys", timestamp=t2, lat=52.51, lon=13.4, accuracy=5.0, confidence=3),
+    ]
+    # t1 is low-confidence (1) far away; t0 is high-confidence (3) at same spot as t2.
+    # If t1 were NOT filtered out, it would suppress t2's away check as "already away".
+    prior = [
+        Report(id=1, airtag_id="keys", timestamp=t0, lat=52.51, lon=13.4, accuracy=5.0, confidence=3),
+        Report(id=2, airtag_id="keys", timestamp=t1, lat=52.52, lon=13.4, accuracy=5.0, confidence=1),
+    ]
+    account = MagicMock()
+    account.fetch_location_history.return_value = raw_reports
+
+    monkeypatch.setattr(tracker, "_load_key", lambda cfg, conn, airtag_id: object())
+    monkeypatch.setattr(
+        tracker,
+        "fetch_reports_before",
+        lambda conn, airtag_id, ts: [r for r in prior if r.timestamp < ts],
+    )
+    monkeypatch.setattr(tracker, "count_reports", lambda conn, airtag_id: 2)
+    monkeypatch.setattr(tracker, "insert_reports", lambda conn, reports: inserted)
+    recorded_alerts = []
+    monkeypatch.setattr(tracker, "record_alert", lambda conn, alert: recorded_alerts.append(alert))
+    monkeypatch.setattr(tracker, "get_or_fetch_geocode", lambda conn, lat, lon: GeocodeResult(address=None, poi_name=None))
+    monkeypatch.setattr(tracker, "notify_all", lambda *a, **k: None)
+    monkeypatch.setattr(tracker, "_geocode_new_points", lambda conn, pts: None)
+    monkeypatch.setattr(tracker, "_at_named_place", lambda conn, lat, lon: False)
+
+    def fake_owner_near(_conn, ts):
+        # At t0 (high confidence): owner was near (52.51, 13.4) -> NOT away.
+        # At t1 (low confidence): owner was far -> WOULD look away if t1 wasn't filtered!
+        if ts == t0:
+            return OwnerLocation(id=1, device_id="d1", recorded_at=t0, lat=52.51, lon=13.4, horizontal_accuracy=5.0)
+        return OwnerLocation(id=2, device_id="d1", recorded_at=ts, lat=52.0, lon=13.0, horizontal_accuracy=5.0)
+
+    monkeypatch.setattr(tracker, "primary_owner_device_location_near", fake_owner_near)
+    monkeypatch.setattr(
+        tracker,
+        "primary_owner_device_latest_location",
+        lambda _conn: OwnerLocation(id=3, device_id="d1", recorded_at=t2, lat=52.0, lon=13.0, horizontal_accuracy=5.0),
+    )
+
+    airtag = types.SimpleNamespace(
+        id="keys", name="Keys", away_alert_enabled=True, alerts_snoozed_until=None, notify_telegram=True, notify_webpush=True
+    )
+    tracker._poll_airtag(
+        _fake_cfg(),
+        account,
+        airtag,
+        object(),
+        [],
+        _settings(movement_min_confidence=2),
+        None,
+        allow_live_owner_fetch=False,
+    )
+
+    assert [a.reason for a in recorded_alerts] == ["left_behind"]
+
+
+def test_evaluate_device_low_battery_alerts_fires_on_transition_and_respects_snooze(monkeypatch):
+    from airtag_sentry.db import OwnerDevice
+
+    now = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+    d1 = OwnerDevice(id="d1", name="iPhone", device_type="iPhone", enabled=True, is_primary=True)
+    d2 = OwnerDevice(
+        id="d2",
+        name="iPad",
+        device_type="iPad",
+        enabled=True,
+        is_primary=False,
+        alerts_snoozed_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1),
+    )
+    loc1 = OwnerLocation(
+        id=10,
+        device_id="d1",
+        recorded_at=now,
+        lat=52.5,
+        lon=13.4,
+        horizontal_accuracy=5.0,
+        battery_level=0.15,
+        battery_status="Unplugged",
+        battery_reported=True,
+    )
+    prev1 = OwnerLocation(
+        id=9,
+        device_id="d1",
+        recorded_at=now - dt.timedelta(minutes=15),
+        lat=52.5,
+        lon=13.4,
+        horizontal_accuracy=5.0,
+        battery_level=0.25,
+        battery_status="Unplugged",
+        battery_reported=True,
+    )
+    loc2 = OwnerLocation(
+        id=11,
+        device_id="d2",
+        recorded_at=now,
+        lat=52.5,
+        lon=13.4,
+        horizontal_accuracy=5.0,
+        battery_level=0.10,
+        battery_status="Unplugged",
+        battery_reported=True,
+    )
+
+    monkeypatch.setattr(
+        tracker,
+        "fetch_owner_device_location_history",
+        lambda _conn, dev_id, limit=2: [loc1, prev1] if dev_id == "d1" else [loc2],
+    )
+    recorded = []
+    monkeypatch.setattr(tracker, "record_alert", lambda _conn, alert: recorded.append(alert))
+    monkeypatch.setattr(tracker, "get_or_fetch_geocode", lambda _conn, lat, lon: GeocodeResult(address=None, poi_name=None))
+    notified = []
+    monkeypatch.setattr(tracker, "notify_all", lambda _n, title, msg, **_kw: notified.append((title, msg)))
+
+    tracker._evaluate_device_low_battery_alerts(
+        _fake_cfg(),
+        object(),
+        [],
+        _settings(),
+        {"d1": d1, "d2": d2},
+        [loc1, loc2],
+    )
+
+    assert len(recorded) == 1
+    assert recorded[0].owner_device_id == "d1"
+    assert recorded[0].reason == "low_battery"
+    assert len(notified) == 1
+    assert "15 %" in notified[0][1]
 

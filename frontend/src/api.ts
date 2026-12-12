@@ -10,6 +10,9 @@ export interface Airtag {
   // False = hidden (not polled/listed), key and history kept. Settings ->
   // Apple-Konten -> Eigene Geräte toggles it, mirroring OwnerDevice.enabled.
   enabled: boolean
+  alerts_snoozed_until: string | null
+  notify_telegram: boolean
+  notify_webpush: boolean
 }
 
 export interface Report {
@@ -74,6 +77,7 @@ export interface AppSettings {
   movement_min_confidence: number
   // Optional rolling retention window in days (null = keep history forever).
   history_retention_days: number | null
+  notify_on_low_battery: boolean
 }
 
 export interface OwnerDevice {
@@ -92,6 +96,9 @@ export interface OwnerDevice {
   // Airtag's own away_alert_enabled. Ignored while this device is primary
   // (see AirtagDetail.tsx/DeviceDetail.tsx).
   away_alert_enabled: boolean
+  alerts_snoozed_until: string | null
+  notify_telegram: boolean
+  notify_webpush: boolean
   // Only present on GET /api/owner-devices (not on the rename/enable/primary/
   // appearance mutation responses) - whether this device was present in the
   // background poller's most recent *successful* Apple sync. False means
@@ -200,6 +207,7 @@ export interface AlertEntry {
   lon: number | null
   anchor_id: number | null
   anchor_recorded_at: string | null
+  anchor_timestamp: string | null
 }
 
 export async function getAlerts(days?: number | null): Promise<{ alerts: AlertEntry[] }> {
@@ -351,6 +359,31 @@ export async function setAirtagAwayAlertEnabled(
   ).json()
 }
 
+export async function setAirtagSnooze(
+  id: string,
+  durationMinutes: number | null,
+): Promise<{ id: string; alerts_snoozed_until: string | null }> {
+  return (
+    await apiFetch(`/api/airtags/${encodeURIComponent(id)}/snooze`, {
+      method: 'PATCH',
+      body: JSON.stringify({ duration_minutes: durationMinutes }),
+    })
+  ).json()
+}
+
+export async function setAirtagNotificationChannels(
+  id: string,
+  notifyTelegram: boolean,
+  notifyWebpush: boolean,
+): Promise<{ id: string; notify_telegram: boolean; notify_webpush: boolean }> {
+  return (
+    await apiFetch(`/api/airtags/${encodeURIComponent(id)}/notifications`, {
+      method: 'PATCH',
+      body: JSON.stringify({ notify_telegram: notifyTelegram, notify_webpush: notifyWebpush }),
+    })
+  ).json()
+}
+
 export async function setAirtagKeyB64(id: string, privateKeyB64: string): Promise<void> {
   await apiFetch(`/api/airtags/${encodeURIComponent(id)}/key`, {
     method: 'POST',
@@ -375,12 +408,14 @@ export async function getReports(airtagId: string, limit = 500): Promise<ReportH
   ).json()
 }
 
-export function airtagExportUrl(airtagId: string, format: 'csv' | 'gpx'): string {
-  return `/api/reports/export?airtag_id=${encodeURIComponent(airtagId)}&format=${format}`
+export function airtagExportUrl(airtagId: string, format: 'csv' | 'gpx', days?: number | null): string {
+  const daysParam = days != null ? `&days=${days}` : ''
+  return `/api/reports/export?airtag_id=${encodeURIComponent(airtagId)}&format=${format}${daysParam}`
 }
 
-export function ownerDeviceExportUrl(deviceId: string, format: 'csv' | 'gpx'): string {
-  return `/api/owner-devices/history/export?device_id=${encodeURIComponent(deviceId)}&format=${format}`
+export function ownerDeviceExportUrl(deviceId: string, format: 'csv' | 'gpx', days?: number | null): string {
+  const daysParam = days != null ? `&days=${days}` : ''
+  return `/api/owner-devices/history/export?device_id=${encodeURIComponent(deviceId)}&format=${format}${daysParam}`
 }
 
 export async function getStatus(airtagId: string): Promise<Status> {
@@ -493,6 +528,31 @@ export async function setOwnerDeviceAwayAlertEnabled(id: string, enabled: boolea
     await apiFetch('/api/owner-devices/away-alert', {
       method: 'PATCH',
       body: JSON.stringify({ device_id: id, enabled }),
+    })
+  ).json()
+}
+
+export async function setOwnerDeviceSnooze(
+  id: string,
+  durationMinutes: number | null,
+): Promise<OwnerDevice> {
+  return (
+    await apiFetch('/api/owner-devices/snooze', {
+      method: 'PATCH',
+      body: JSON.stringify({ device_id: id, duration_minutes: durationMinutes }),
+    })
+  ).json()
+}
+
+export async function setOwnerDeviceNotificationChannels(
+  id: string,
+  notifyTelegram: boolean,
+  notifyWebpush: boolean,
+): Promise<OwnerDevice> {
+  return (
+    await apiFetch('/api/owner-devices/notifications', {
+      method: 'PATCH',
+      body: JSON.stringify({ device_id: id, notify_telegram: notifyTelegram, notify_webpush: notifyWebpush }),
     })
   ).json()
 }

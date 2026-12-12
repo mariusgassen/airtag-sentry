@@ -371,6 +371,7 @@ def test_fingerprinted_asset_is_cached_immutably(client, monkeypatch):
     _login(client, monkeypatch)
 
     assets_dir = app_module.STATIC_DIR / "assets"
+    created_assets_dir = not assets_dir.exists()
     assets_dir.mkdir(exist_ok=True)
     asset = assets_dir / "index-deadbeef.js"
     asset.write_text("console.log('hi')")
@@ -380,7 +381,8 @@ def test_fingerprinted_asset_is_cached_immutably(client, monkeypatch):
         assert resp.headers["cache-control"] == "public, max-age=31536000, immutable"
     finally:
         asset.unlink()
-        assets_dir.rmdir()
+        if created_assets_dir:
+            assets_dir.rmdir()
 
 
 def test_app_shell_is_never_cached(client, monkeypatch):
@@ -566,11 +568,11 @@ def test_ha_state_returns_airtags_and_owner_devices_for_correct_token(client, mo
     monkeypatch.setattr(app_module, "list_airtags", lambda _conn, **_kw: [AirtagRecord(id="bike", name="Fahrrad")])
     monkeypatch.setattr(
         app_module,
-        "fetch_reports",
-        lambda _conn, airtag_id, limit: [
-            Report(
+        "latest_reports_by_airtag",
+        lambda _conn: {
+            "bike": Report(
                 id=1,
-                airtag_id=airtag_id,
+                airtag_id="bike",
                 timestamp=dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.timezone.utc),
                 lat=52.5,
                 lon=13.4,
@@ -578,7 +580,7 @@ def test_ha_state_returns_airtags_and_owner_devices_for_correct_token(client, mo
                 confidence=2,
                 battery_level="low",
             )
-        ],
+        },
     )
     monkeypatch.setattr(
         app_module,
@@ -869,4 +871,117 @@ def test_apple_2fa_submit_clears_airtag_sync_status(client, monkeypatch):
     resp = client.post("/api/apple/2fa/submit", json={"code": "123456"})
     assert resp.status_code == 200
     assert calls == [("submit", "123456"), "clear_sync"]
+
+
+def test_airtag_and_owner_device_snooze_and_notification_routes(client, monkeypatch):
+    _login(client, monkeypatch)
+    monkeypatch.setattr(app_module, "get_conn", lambda _url: contextlib.nullcontext(Mock()))
+    monkeypatch.setattr(
+        app_module,
+        "list_airtags",
+        lambda _conn: [AirtagRecord(id="bike", name="Fahrrad")],
+    )
+    monkeypatch.setattr(
+        app_module,
+        "set_airtag_snooze",
+        lambda _conn, airtag_id, until: AirtagRecord(
+            id=airtag_id, name="Fahrrad", alerts_snoozed_until=until
+        ),
+    )
+    monkeypatch.setattr(
+        app_module,
+        "set_airtag_notification_channels",
+        lambda _conn, airtag_id, tg, wp: AirtagRecord(
+            id=airtag_id, name="Fahrrad", notify_telegram=tg, notify_webpush=wp
+        ),
+    )
+    monkeypatch.setattr(
+        app_module.owner_tracking,
+        "set_device_snooze",
+        lambda _conn, dev_id, until: OwnerDevice(
+            id=dev_id, name="iPhone", device_type="iPhone", enabled=True, is_primary=False, alerts_snoozed_until=until
+        ),
+    )
+    monkeypatch.setattr(
+        app_module.owner_tracking,
+        "set_device_notification_channels",
+        lambda _conn, dev_id, tg, wp: OwnerDevice(
+            id=dev_id,
+            name="iPhone",
+            device_type="iPhone",
+            enabled=True,
+            is_primary=False,
+            notify_telegram=tg,
+            notify_webpush=wp,
+        ),
+    )
+
+    r1 = client.patch("/api/airtags/bike/snooze", json={"duration_minutes": 60})
+    assert r1.status_code == 200
+    assert r1.json()["alerts_snoozed_until"] is not None
+
+    r2 = client.patch("/api/airtags/bike/snooze", json={"duration_minutes": None})
+    assert r2.status_code == 200
+    assert r2.json()["alerts_snoozed_until"] is None
+
+    r3 = client.patch(
+        "/api/airtags/bike/notifications", json={"notify_telegram": False, "notify_webpush": True}
+    )
+    assert r3.status_code == 200
+    assert r3.json() == {"id": "bike", "notify_telegram": False, "notify_webpush": True}
+
+    r4 = client.patch("/api/owner-devices/snooze", json={"device_id": "d/1", "duration_minutes": 240})
+    assert r4.status_code == 200
+    assert r4.json()["alerts_snoozed_until"] is not None
+
+    r5 = client.patch(
+        "/api/owner-devices/notifications",
+        json={"device_id": "d/1", "notify_telegram": True, "notify_webpush": False},
+    )
+    assert r5.status_code == 200
+    assert r5.json()["notify_telegram"] is True
+    assert r5.json()["notify_webpush"] is False
+
+
+def test_validation_bounds_on_mqtt_port_and_place_coordinates(client, monkeypatch):
+    _login(client, monkeypatch)
+
+    bad_mqtt = client.post("/api/notifications/mqtt", json={"host": "broker.local", "port": 70000})
+    assert bad_mqtt.status_code == 422
+
+    bad_place = client.post(
+        "/api/places", json={"name": "Invalid", "lat": 95.0, "lon": 10.0, "radius_meters": 50}
+    )
+    assert bad_place.status_code == 422
+
+
+def test_telegram_webhook_runs_in_threadpool(client, cfg, monkeypatch):
+    from airtag_sentry.db import TelegramCredentials
+
+    monkeypatch.setattr(app_module, "get_conn", lambda _url: contextlib.nullcontext(Mock()))
+    encrypted = app_module.keystore.encrypt(cfg.key_encryption_key, "bot-tok")
+    monkeypatch.setattr(
+        app_module,
+        "get_telegram_credentials",
+        lambda _conn: TelegramCredentials(
+            bot_token_encrypted=encrypted,
+            chat_id="12345",
+            bot_commands_enabled=True,
+            webhook_secret="sec-123",
+        ),
+    )
+    handled = []
+    monkeypatch.setattr(
+        app_module.telegram_bot,
+        "handle_update",
+        lambda _conn, tok, chat_id, update, _tz: handled.append((tok, chat_id, update)),
+    )
+
+    resp = client.post(
+        "/api/telegram/webhook",
+        headers={"x-telegram-bot-api-secret-token": "sec-123"},
+        json={"message": {"chat": {"id": 12345}, "text": "/help"}},
+    )
+    assert resp.status_code == 200
+    assert handled == [("bot-tok", "12345", {"message": {"chat": {"id": 12345}, "text": "/help"}})]
 

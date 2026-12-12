@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { MapContainer, TileLayer, ZoomControl } from 'react-leaflet'
+import { MapContainer, ZoomControl } from 'react-leaflet'
 import type { AddressSearchResult, Place } from '../api'
 import { createPlace, deletePlace, searchAddress, updatePlace } from '../api'
 import { Row, Section } from './AirtagDetail'
 import { EditableCircle } from './EditableCircle'
 import { ChevronRightIcon, MapPinIcon, PlusIcon, TrashIcon } from './icons'
+import { AppTileLayer } from './MapCard'
 import { useCurrentPosition } from '../hooks/useCurrentPosition'
-import { CARTO_API_KEY, cartoTilesEnabled } from '../mapTiles'
 
 const DEFAULT_RADIUS_METERS = 100
 // Initial center for a brand-new place before browser geolocation resolves
@@ -270,17 +270,7 @@ function PlaceEditor({
           {/* topright, not the default topleft - AddressSearch below spans
               the top of the map and would otherwise sit right under it. */}
           <ZoomControl position="topright" />
-          {cartoTilesEnabled() ? (
-            <TileLayer
-              attribution='&copy; OpenStreetMap contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-              url={`https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${CARTO_API_KEY}`}
-            />
-          ) : (
-            <TileLayer
-              attribution="&copy; OpenStreetMap contributors"
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-            />
-          )}
+          <AppTileLayer />
           <EditableCircle
             center={center}
             radius={radius}

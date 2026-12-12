@@ -1,4 +1,5 @@
 import type { Airtag, AlertEntry, OwnerDevice, TimelineVisit } from '../api'
+import { summarizeVisitsByPlace } from '../appHelpers'
 import { airtagColor } from '../airtagColor'
 import {
   capitalize,
@@ -6,6 +7,7 @@ import {
   formatAlertReason,
   formatClusterRange,
   formatDayHeading,
+  formatDuration,
   formatRelative,
 } from '../format'
 import { mapsUrl } from '../maps'
@@ -18,7 +20,7 @@ import { BellIcon, ClockIcon, LocationArrowIcon, MapPinIcon } from './icons'
 /** Which single object (if any) the feed/map pane are narrowed to - see
  * App.tsx's handleTimelineFilterChange. */
 export type TimelineFilter = { type: 'airtag' | 'device'; id: string } | null
-export type TimelineMode = 'visits' | 'alarms'
+export type TimelineMode = 'visits' | 'alarms' | 'stats'
 
 /** Groups newest-first items (already sorted that way by backend)
  * into calendar-day buckets, preserving order within and across days. */
@@ -47,92 +49,70 @@ function placeInfoUrl(visit: TimelineVisit): string {
 function VisitRow({ visit, onSelect }: { visit: TimelineVisit; onSelect: () => void }) {
   const isStay = visit.count > 1
   return (
-    <button
-      type="button"
-      onClick={onSelect}
+    <div
       title={
         isStay
           ? `${new Date(visit.start).toLocaleString()} – ${new Date(visit.end).toLocaleString()}`
           : new Date(visit.start).toLocaleString()
       }
-      className="flex w-full items-center gap-3 border-t border-[var(--divider)] px-4 py-2.5 text-left first:border-t-0 hover:bg-white/5"
+      className="flex w-full items-center gap-2 border-t border-[var(--divider)] px-4 py-2.5 first:border-t-0 hover:bg-white/5"
     >
-      {visit.object_type === 'airtag' ? (
-        <AirtagAvatar airtag={{ id: visit.object_id, icon: visit.object_icon, color: visit.object_color }} size={40} />
-      ) : (
-        <DeviceAvatar
-          device={{
-            id: visit.object_id,
-            icon: visit.object_icon,
-            color: visit.object_color,
-            device_type: visit.object_device_type ?? '',
-            name: visit.object_name,
-          }}
-          size={40}
-        />
-      )}
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5">
-          <span className="block truncate text-[0.95rem] font-medium">{visit.label ?? visit.object_name}</span>
-          {/* Only a real place name needs the object name spelled out
-              separately - an unnamed place has nothing to disambiguate from,
-              so its title is just the object name with no dangling "· " in
-              front of it (raw coordinates aren't a place name worth showing
-              here either; the address line below already covers "where"
-              when one's resolved). */}
-          {visit.label && (
-            <span className="shrink-0 text-[0.8rem] text-[var(--text-secondary)]">· {visit.object_name}</span>
-          )}
-        </span>
-        {/* The "public info about places" line - the raw geocoded address
-            behind the resolved label above, same data stay.label is built
-            from (see stays.py's resolve_label), shown here instead of
-            collapsed into just the name. */}
-        {visit.address && (
-          <span className="flex items-center gap-1 truncate text-[0.8rem] text-[var(--text-secondary)]">
-            <MapPinIcon className="h-3 w-3 shrink-0" />
-            <span className="truncate">{visit.address}</span>
-          </span>
+      <button type="button" onClick={onSelect} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+        {visit.object_type === 'airtag' ? (
+          <AirtagAvatar airtag={{ id: visit.object_id, icon: visit.object_icon, color: visit.object_color }} size={40} />
+        ) : (
+          <DeviceAvatar
+            device={{
+              id: visit.object_id,
+              icon: visit.object_icon,
+              color: visit.object_color,
+              device_type: visit.object_device_type ?? '',
+              name: visit.object_name,
+            }}
+            size={40}
+          />
         )}
-        <span className="flex items-center gap-2 text-[0.8rem] text-[var(--text-secondary)]">
-          <span className="flex items-center gap-1">
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1.5">
+            <span className="block truncate text-[0.95rem] font-medium">{visit.label ?? visit.object_name}</span>
+            {visit.label && (
+              <span className="shrink-0 text-[0.8rem] text-[var(--text-secondary)]">· {visit.object_name}</span>
+            )}
+          </span>
+          {visit.address && (
+            <span className="flex items-center gap-1 truncate text-[0.8rem] text-[var(--text-secondary)]">
+              <MapPinIcon className="h-3 w-3 shrink-0" />
+              <span className="truncate">{visit.address}</span>
+            </span>
+          )}
+          <span className="flex items-center gap-1 text-[0.8rem] text-[var(--text-secondary)]">
             <ClockIcon className="h-3 w-3 shrink-0" />
             {isStay
               ? `${formatClusterRange(visit.start, visit.end)} · ${visit.count}×`
               : capitalize(formatRelative(visit.start))}
           </span>
-          {/* A real, external link (not just this row's own onSelect) - lets
-              a visit be opened straight into Maps for directions/street view
-              instead of only ever re-centering this app's own map. Nested
-              inside the row's own button - stopPropagation keeps it from
-              also firing onSelect. */}
-          <button
-            type="button"
-            aria-label="In Maps öffnen"
-            title="In Maps öffnen"
-            onClick={(e) => {
-              e.stopPropagation()
-              window.open(placeInfoUrl(visit), '_blank', 'noopener,noreferrer')
-            }}
-            className="flex items-center gap-0.5 text-[var(--accent)]"
-          >
-            <LocationArrowIcon className="h-3 w-3 shrink-0" />
-            Maps
-          </button>
         </span>
-      </span>
-      {/* Small "picture" of the place - a real OSM map tile (same source/
-          license as the app's own live maps), lazy-loaded so a long scroll
-          doesn't fire a burst of tile requests at once. Not a POI photo
-          (Nominatim doesn't provide one) but a genuine map image, closer to
-          Google Timeline's per-visit thumbnail than a bare address line. */}
-      <img
-        src={staticMapTileUrl(visit.lat, visit.lon)}
-        alt=""
-        loading="lazy"
-        className="h-12 w-12 shrink-0 rounded-lg object-cover"
-      />
-    </button>
+      </button>
+      <a
+        href={placeInfoUrl(visit)}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="In Maps öffnen"
+        title="In Maps öffnen"
+        className="flex shrink-0 items-center gap-0.5 rounded-lg px-2 py-1 text-[0.78rem] text-[var(--accent)] hover:bg-[var(--surface-2)]"
+      >
+        <LocationArrowIcon className="h-3 w-3 shrink-0" />
+        Maps
+      </a>
+      <button type="button" onClick={onSelect} aria-label="Auf Karte anzeigen" className="shrink-0">
+        <img
+          src={staticMapTileUrl(visit.lat, visit.lon)}
+          alt=""
+          loading="lazy"
+          className="h-12 w-12 rounded-lg object-cover"
+        />
+      </button>
+    </div>
   )
 }
 
@@ -283,6 +263,7 @@ export function TimelinePage({
   const rangeFilteredAlerts =
     rangeDays === 'today' ? filteredAlerts.filter((a) => formatDayHeading(a.timestamp) === 'Heute') : filteredAlerts
   const alertGroups = groupByDay(rangeFilteredAlerts, (a) => a.timestamp)
+  const placeSummaries = summarizeVisitsByPlace(rangeFilteredVisits)
 
   return (
     <div className="flex h-full flex-col">
@@ -309,6 +290,15 @@ export function TimelinePage({
             }`}
           >
             Alarme{rangeFilteredAlerts.length > 0 ? ` (${rangeFilteredAlerts.length})` : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => onModeChange('stats')}
+            className={`rounded-md px-3 py-1 text-[0.8rem] font-medium ${
+              mode === 'stats' ? 'bg-[var(--surface)] text-[var(--text)]' : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            Statistik
           </button>
         </div>
       </div>
@@ -373,23 +363,54 @@ export function TimelinePage({
               </div>
             ))
           )
-        ) : alertGroups.length === 0 ? (
+        ) : mode === 'alarms' ? (
+          alertGroups.length === 0 ? (
+            <div className="mx-1 rounded-2xl bg-[var(--surface)] p-6 text-center text-sm text-[var(--text-secondary)]">
+              {filter || rangeDays ? 'Keine Alarme für diese Auswahl.' : 'Noch keine Alarme aufgezeichnet.'}
+            </div>
+          ) : (
+            alertGroups.map((group) => (
+              <div key={group.heading} className="mb-4">
+                <p className="mb-2 px-2 text-[0.75rem] font-medium uppercase tracking-wide text-[var(--text-secondary)]">
+                  {group.heading}
+                </p>
+                <div className="overflow-hidden rounded-2xl bg-[var(--surface)]">
+                  {group.items.map((alert) => (
+                    <AlertRow key={alert.id} alert={alert} onSelect={() => onSelectAlert(alert)} />
+                  ))}
+                </div>
+              </div>
+            ))
+          )
+        ) : placeSummaries.length === 0 ? (
           <div className="mx-1 rounded-2xl bg-[var(--surface)] p-6 text-center text-sm text-[var(--text-secondary)]">
-            {filter || rangeDays ? 'Keine Alarme für diese Auswahl.' : 'Noch keine Alarme aufgezeichnet.'}
+            {filter || rangeDays ? 'Keine Aufenthalte für diese Auswahl.' : 'Noch keine Standortverläufe vorhanden.'}
           </div>
         ) : (
-          alertGroups.map((group) => (
-            <div key={group.heading} className="mb-4">
-              <p className="mb-2 px-2 text-[0.75rem] font-medium uppercase tracking-wide text-[var(--text-secondary)]">
-                {group.heading}
-              </p>
-              <div className="overflow-hidden rounded-2xl bg-[var(--surface)]">
-                {group.items.map((alert) => (
-                  <AlertRow key={alert.id} alert={alert} onSelect={() => onSelectAlert(alert)} />
-                ))}
-              </div>
-            </div>
-          ))
+          <div className="overflow-hidden rounded-2xl bg-[var(--surface)]">
+            {placeSummaries.map((summary) => (
+              <button
+                key={summary.key}
+                type="button"
+                onClick={() => onSelectVisit(summary.sampleVisit)}
+                className="flex w-full items-center gap-3 border-t border-[var(--divider)] px-4 py-2.5 text-left first:border-t-0 hover:bg-white/5"
+              >
+                <MapPinIcon className="h-5 w-5 shrink-0 text-[var(--accent)]" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[0.95rem] font-medium">{summary.label}</span>
+                  {summary.address && summary.address !== summary.label && (
+                    <span className="block truncate text-[0.8rem] text-[var(--text-secondary)]">
+                      {summary.address}
+                    </span>
+                  )}
+                  <span className="block text-[0.8rem] text-[var(--text-secondary)]">
+                    {summary.stops} {summary.stops === 1 ? 'Aufenthalt' : 'Aufenthalte'} ·{' '}
+                    {formatDuration(summary.totalDurationMs)} · zuletzt {formatRelative(summary.lastVisited)}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
         )}
       </div>
     </div>

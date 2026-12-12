@@ -35,6 +35,14 @@ def build_notifiers(cfg: Config, conn) -> list[Notifier]:
     return notifiers
 
 
+def filter_notifiers(
+    notifiers: list[Notifier], *, notify_telegram: bool = True, notify_webpush: bool = True
+) -> list[Notifier]:
+    """Filters configured notifiers according to an object's channel routing."""
+    allowed = {"telegram": notify_telegram, "webpush": notify_webpush}
+    return [n for n in notifiers if allowed.get(getattr(n, "channel", ""), True)]
+
+
 def notify_all(
     notifiers: list[Notifier], title: str, message: str, *, data: dict[str, object] | None = None
 ) -> None:

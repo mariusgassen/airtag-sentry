@@ -98,10 +98,20 @@ body {
   background: var(--surface);
   font-family: inherit;
 }
+.leaflet-bar a,
 .leaflet-control-zoom a {
   background: var(--surface) !important;
   color: var(--text) !important;
   border-color: var(--divider) !important;
+}
+.leaflet-bar a:hover,
+.leaflet-control-zoom a:hover {
+  background: var(--surface-2) !important;
+}
+.leaflet-bar a.leaflet-control-active,
+.leaflet-bar a.leaflet-control-active:hover {
+  background: var(--accent) !important;
+  color: #ffffff !important;
 }
 /* Leaflet's top-anchored controls (the zoom buttons) default to top: 0,
    which sits under the status bar/notch on an edge-to-edge mobile map.

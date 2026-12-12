@@ -10,10 +10,12 @@ import {
   setAirtagAwayAlertEnabled,
   setAirtagKeyB64,
   setAirtagKeyJson,
+  setAirtagNotificationChannels,
+  setAirtagSnooze,
 } from '../api'
 import { airtagColor, glyphColor, PALETTE } from '../airtagColor'
 import { DEVICE_ICON_COMPONENTS, DEVICE_ICON_LABELS, DEVICE_ICON_NAMES } from '../deviceIconRegistry'
-import { formatAirtagBattery, formatAlertReason, formatRelative, isLowBattery } from '../format'
+import { formatAirtagBattery, formatAlertReason, formatRelative, formatSnoozeUntil, isLowBattery } from '../format'
 import { AirtagAvatar } from './AirtagAvatar'
 import {
   AirtagGlyph,
@@ -169,6 +171,168 @@ export function Row({
   )
 }
 
+const SNOOZE_PRESETS: { label: string; minutes: number }[] = [
+  { label: '1 Std.', minutes: 60 },
+  { label: '4 Std.', minutes: 240 },
+  { label: '24 Std.', minutes: 1440 },
+]
+
+export function SnoozeSection({
+  snoozedUntil,
+  onSnooze,
+}: {
+  snoozedUntil: string | null
+  onSnooze: (durationMinutes: number | null) => Promise<void>
+}) {
+  const [saving, setSaving] = useState(false)
+  const activeLabel = formatSnoozeUntil(snoozedUntil)
+
+  async function apply(minutes: number | null) {
+    setSaving(true)
+    try {
+      await onSnooze(minutes)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Section>
+      <Row
+        icon={<ClockIcon className="h-5 w-5" />}
+        label="Alarme pausieren"
+        trailing={
+          <span className={`text-sm ${activeLabel ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}`}>
+            {activeLabel ?? 'Aktiv'}
+          </span>
+        }
+        bordered={false}
+      />
+      <div className="flex flex-wrap items-center gap-2 border-t border-[var(--divider)] px-4 py-2.5">
+        {SNOOZE_PRESETS.map((preset) => (
+          <button
+            key={preset.minutes}
+            type="button"
+            onClick={() => apply(preset.minutes)}
+            disabled={saving}
+            className="rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:opacity-80 disabled:opacity-50"
+          >
+            {preset.label}
+          </button>
+        ))}
+        {activeLabel && (
+          <button
+            type="button"
+            onClick={() => apply(null)}
+            disabled={saving}
+            className="rounded-lg border border-[var(--divider)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:opacity-80 disabled:opacity-50"
+          >
+            Aufheben
+          </button>
+        )}
+      </div>
+    </Section>
+  )
+}
+
+export function NotificationRoutingSection({
+  notifyTelegram,
+  notifyWebpush,
+  onChange,
+}: {
+  notifyTelegram: boolean
+  notifyWebpush: boolean
+  onChange: (next: { notifyTelegram: boolean; notifyWebpush: boolean }) => Promise<void>
+}) {
+  const [saving, setSaving] = useState(false)
+
+  async function toggle(patch: Partial<{ notifyTelegram: boolean; notifyWebpush: boolean }>) {
+    setSaving(true)
+    try {
+      await onChange({
+        notifyTelegram: patch.notifyTelegram ?? notifyTelegram,
+        notifyWebpush: patch.notifyWebpush ?? notifyWebpush,
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Section>
+      <Row
+        icon={<BellIcon className="h-5 w-5" />}
+        label="Telegram-Alarme"
+        trailing={
+          <Switch
+            checked={notifyTelegram}
+            disabled={saving}
+            onChange={(v) => toggle({ notifyTelegram: v })}
+          />
+        }
+        bordered={false}
+      />
+      <Row
+        icon={<BellIcon className="h-5 w-5" />}
+        label="Push-Alarme"
+        trailing={
+          <Switch
+            checked={notifyWebpush}
+            disabled={saving}
+            onChange={(v) => toggle({ notifyWebpush: v })}
+          />
+        }
+      />
+    </Section>
+  )
+}
+
+export function ExportSection({
+  exportUrl,
+}: {
+  exportUrl: (format: 'csv' | 'gpx', days?: number | null) => string
+}) {
+  const [days, setDays] = useState<number | null>(null)
+  return (
+    <Section>
+      <Row
+        icon={<DownloadIcon className="h-5 w-5" />}
+        label="Verlauf exportieren"
+        trailing={
+          <span className="flex items-center gap-1.5">
+            <select
+              aria-label="Export-Zeitraum"
+              value={days ?? ''}
+              onChange={(e) => setDays(e.target.value ? Number(e.target.value) : null)}
+              className="rounded-lg border border-[var(--divider)] bg-[var(--surface-2)] px-2 py-1 text-xs outline-none focus:border-[var(--accent)]"
+            >
+              <option value="">Alle</option>
+              <option value="7">7 T</option>
+              <option value="30">30 T</option>
+              <option value="90">90 T</option>
+            </select>
+            <a
+              href={exportUrl('csv', days)}
+              download
+              className="rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:opacity-80"
+            >
+              CSV
+            </a>
+            <a
+              href={exportUrl('gpx', days)}
+              download
+              className="rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:opacity-80"
+            >
+              GPX
+            </a>
+          </span>
+        }
+        bordered={false}
+      />
+    </Section>
+  )
+}
+
 export function AirtagDetail({
   airtag,
   status,
@@ -217,7 +381,7 @@ export function AirtagDetail({
           className="flex items-center gap-0.5 text-[0.95rem] text-[var(--accent)]"
         >
           <ChevronLeftIcon className="h-5 w-5" />
-          AirTags
+          Objekte
         </button>
         <HistoryStepper stepOlder={stepOlder} stepNewer={stepNewer} stepPosition={stepPosition} />
       </div>
@@ -300,6 +464,23 @@ export function AirtagDetail({
             />
           </Section>
 
+          <SnoozeSection
+            snoozedUntil={airtag.alerts_snoozed_until}
+            onSnooze={async (minutes) => {
+              await setAirtagSnooze(airtag.id, minutes)
+              await onChanged()
+            }}
+          />
+
+          <NotificationRoutingSection
+            notifyTelegram={airtag.notify_telegram}
+            notifyWebpush={airtag.notify_webpush}
+            onChange={async ({ notifyTelegram, notifyWebpush }) => {
+              await setAirtagNotificationChannels(airtag.id, notifyTelegram, notifyWebpush)
+              await onChanged()
+            }}
+          />
+
           <Section>
             <Row
               icon={<KeyIcon className="h-5 w-5" />}
@@ -333,31 +514,7 @@ export function AirtagDetail({
             />
           </Section>
 
-          <Section>
-            <Row
-              icon={<DownloadIcon className="h-5 w-5" />}
-              label="Verlauf exportieren"
-              trailing={
-                <span className="flex items-center gap-1.5">
-                  <a
-                    href={airtagExportUrl(airtag.id, 'csv')}
-                    download
-                    className="rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:opacity-80"
-                  >
-                    CSV
-                  </a>
-                  <a
-                    href={airtagExportUrl(airtag.id, 'gpx')}
-                    download
-                    className="rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:opacity-80"
-                  >
-                    GPX
-                  </a>
-                </span>
-              }
-              bordered={false}
-            />
-          </Section>
+          <ExportSection exportUrl={(format, days) => airtagExportUrl(airtag.id, format, days)} />
 
           <Section>
             <Row
