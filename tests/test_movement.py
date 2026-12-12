@@ -11,6 +11,8 @@ from airtag_sentry.movement import (
     evaluate_movement,
     haversine_distance,
     implied_speed_kmh,
+    is_airtag_low_battery,
+    is_device_low_battery,
     is_object_displaced,
     is_speed_outlier,
     owner_already_reunited,
@@ -310,3 +312,23 @@ def test_low_confidence_gets_stricter_speed_limit():
     far = (52.5 + 150 / 111.2, 13.4)  # ~150 km in 1 h: fine at 200 km/h, not at 100
     assert not is_speed_outlier(_conf_report(0, *far, 3), prior, cfg)
     assert is_speed_outlier(_conf_report(0, *far, 1), prior, cfg)
+
+
+def test_is_airtag_low_battery():
+    assert is_airtag_low_battery(dataclasses.replace(_report(0, 0, 0), battery_level="low")) is True
+    assert is_airtag_low_battery(dataclasses.replace(_report(0, 0, 0), battery_level="very_low")) is True
+    assert is_airtag_low_battery(dataclasses.replace(_report(0, 0, 0), battery_level="medium")) is False
+    assert is_airtag_low_battery(dataclasses.replace(_report(0, 0, 0), battery_level=None)) is False
+
+
+def test_is_device_low_battery():
+    low = dataclasses.replace(_owner_location(0, 0, 0), battery_level=0.19, battery_status="Unplugged", battery_reported=True)
+    charging = dataclasses.replace(low, battery_status="Charging")
+    unreported = dataclasses.replace(low, battery_reported=False)
+    ok = dataclasses.replace(low, battery_level=0.20)
+
+    assert is_device_low_battery(low) is True
+    assert is_device_low_battery(charging) is False
+    assert is_device_low_battery(unreported) is False
+    assert is_device_low_battery(unreported, require_reported=False) is True
+    assert is_device_low_battery(ok) is False

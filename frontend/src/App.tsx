@@ -50,16 +50,9 @@ import { TabBar } from './components/TabBar'
 import type { TabKey } from './components/TabBar'
 import { TimelinePage } from './components/TimelinePage'
 import type { TimelineFilter, TimelineMode, TimelineRange } from './components/TimelinePage'
+import { findMatchingVisitForAlert, parseDeepLink, resolveNextSheetState } from './appHelpers'
+import type { SheetState } from './appHelpers'
 import { usePushNotifications } from './hooks/usePushNotifications'
-
-// 'default' is the normal half-height sheet; 'expanded' is near-fullscreen
-// (leaving a peek of map above, see index.css); 'minimized' shrinks the
-// sheet to just its grab handle so the map behind it is fully visible.
-// Transitions only ever move one step at a time - see resolveNextSheetState.
-type SheetState = 'minimized' | 'default' | 'expanded'
-
-const CLICK_THRESHOLD_PX = 6
-const SNAP_THRESHOLD_PX = 40
 
 // How often the whole app re-fetches from the DB in the background, so a
 // new poller fix (tracker.py) or a change made elsewhere (e.g. a device
@@ -69,35 +62,6 @@ const SNAP_THRESHOLD_PX = 40
 // independent of - and much shorter than - the user-configurable
 // polling_interval_minutes that gates actual Apple polling.
 const AUTO_REFRESH_MS = 20_000
-
-// Drag/tap gesture resolution for the sheet's grab handle, kept pure and
-// outside the component so the transition table is easy to read/test in
-// isolation. `delta` is dragStartY - pointerUp.clientY (positive = dragged
-// up/toward expand). A tap (tiny delta) always resolves to a single
-// deterministic step; a drag past the threshold moves exactly one level -
-// expanded and minimized are never reached directly from one another.
-function resolveNextSheetState(start: SheetState, delta: number): SheetState {
-  if (Math.abs(delta) < CLICK_THRESHOLD_PX) {
-    return start === 'default' ? 'expanded' : 'default'
-  }
-  if (delta > SNAP_THRESHOLD_PX) {
-    return start === 'minimized' ? 'default' : 'expanded'
-  }
-  if (delta < -SNAP_THRESHOLD_PX) {
-    return start === 'expanded' ? 'default' : 'minimized'
-  }
-  return start
-}
-
-function parseDeepLink(search: string): { detail: 'airtag' | 'device'; id: string } | null {
-  const params = new URLSearchParams(search)
-  const type = params.get('type')
-  const id = params.get('id')
-  if ((type === 'airtag' || type === 'device') && id) {
-    return { detail: type, id }
-  }
-  return null
-}
 
 const initialDeepLink = parseDeepLink(window.location.search)
 
@@ -126,19 +90,18 @@ export default function App() {
   // instead of hanging forever.
   const [offline, setOffline] = useState(false)
   const [manualRefreshing, setManualRefreshing] = useState(false)
-  // Only used to trigger re-renders when color_palette / map_tile_provider or
-  // CARTO's API key changes - fetched here (not just inside SettingsPanel) so a
-  // saved change applies app-wide without a manual reload.
-  const [, setSettings] = useState<AppSettings | null>(null)
+  // Applied immediately via module setters in color_palette / mapTiles so a
+  // saved settings change takes effect app-wide without a reload; a dummy
+  // counter triggers the re-render needed for children to read the updated vars.
+  const [, setSettingsVersion] = useState(0)
   const applySettings = useCallback((next: AppSettings) => {
     setColorPalette(next.color_palette)
     setMapTileProvider(next.map_tile_provider)
-    setSettings(next)
+    setSettingsVersion((v) => v + 1)
   }, [])
-  const [, setCartoApiKeyState] = useState<string | null>(null)
   const applyCartoApiKey = useCallback((key: string | null) => {
     setCartoApiKey(key)
-    setCartoApiKeyState(key)
+    setSettingsVersion((v) => v + 1)
   }, [])
   // Named geofences (Settings -> Orte) - fetched here (not just inside
   // wherever they're managed) since they label stays on the map/history list
@@ -221,10 +184,16 @@ export default function App() {
     refreshAirtags()
   }, [refreshAirtags])
 
-  const refreshOwnerConnected = useCallback(async () => {
-    await getOwnerAppleStatus()
-      .then((s) => setOwnerConnected(s.connected))
-      .catch(() => setOwnerConnected(false))
+  const refreshOwnerConnected = useCallback((): Promise<boolean> => {
+    return getOwnerAppleStatus()
+      .then((s) => {
+        setOwnerConnected(s.connected)
+        return s.connected
+      })
+      .catch(() => {
+        setOwnerConnected(false)
+        return false
+      })
   }, [])
 
   const refreshSettings = useCallback(async () => {
@@ -276,10 +245,22 @@ export default function App() {
     })
   }, [])
 
-  useEffect(() => {
-    refreshOwnerConnected()
-    refreshOwnerDevices()
+  const refreshOwnerState = useCallback(() => {
+    return refreshOwnerConnected().then((connected) => {
+      if (!connected) {
+        setOwnerLocations([])
+        setOwnerDevices([])
+        setOwnerLocationHistories({})
+        setOwnerLocationStays({})
+        return
+      }
+      return refreshOwnerDevices()
+    })
   }, [refreshOwnerConnected, refreshOwnerDevices])
+
+  useEffect(() => {
+    refreshOwnerState()
+  }, [refreshOwnerState])
 
   // Guards refreshReports below against a slow response for an airtag the
   // user has since switched away from (or a poll tick that lands mid-
@@ -358,8 +339,7 @@ export default function App() {
   const fullRefresh = useCallback(async () => {
     const tasks: Promise<unknown>[] = [
       refreshAirtags(),
-      refreshOwnerConnected(),
-      refreshOwnerDevices(),
+      refreshOwnerState(),
       refreshSettings(),
       refreshPlaces(),
     ]
@@ -373,8 +353,7 @@ export default function App() {
     activeTab,
     showReports,
     refreshAirtags,
-    refreshOwnerConnected,
-    refreshOwnerDevices,
+    refreshOwnerState,
     refreshReports,
     refreshSettings,
     refreshPlaces,
@@ -648,15 +627,7 @@ export default function App() {
   }
 
   function handleSelectAlert(alert: AlertEntry) {
-    const matchingVisit = timeline.find(
-      (v) =>
-        v.object_type === alert.object_type &&
-        v.object_id === alert.object_id &&
-        ((alert.anchor_id != null && v.anchor_id === alert.anchor_id) ||
-          (alert.anchor_recorded_at != null && v.anchor_recorded_at === alert.anchor_recorded_at) ||
-          (new Date(v.start).getTime() <= new Date(alert.timestamp).getTime() &&
-            new Date(alert.timestamp).getTime() <= new Date(v.end).getTime())),
-    )
+    const matchingVisit = findMatchingVisitForAlert(timeline, alert)
     if (alert.object_type === 'airtag') {
       const targetId = matchingVisit?.anchor_id ?? alert.anchor_id
       pendingReportIdRef.current = targetId
@@ -744,6 +715,7 @@ export default function App() {
       <div className="absolute inset-0 isolate md:relative md:flex-1">
         {activeTab === 'objects' && detail === 'airtag' && currentAirtag ? (
           <MapCard
+            key={currentAirtag.id}
             reports={reports}
             airtag={currentAirtag}
             stays={reportStays}
@@ -758,6 +730,7 @@ export default function App() {
           />
         ) : activeTab === 'objects' && detail === 'device' && selectedDevice ? (
           <DeviceMapCard
+            key={selectedDevice.id}
             device={selectedDevice}
             locations={ownerLocationHistories[selectedDevice.id] ?? []}
             stays={ownerLocationStays[selectedDevice.id] ?? []}
@@ -775,6 +748,7 @@ export default function App() {
                screen, since there's no detail screen open here. */
         activeTab === 'timeline' && timelineFilter?.type === 'airtag' && currentAirtag ? (
           <MapCard
+            key={currentAirtag.id}
             reports={reports}
             airtag={currentAirtag}
             stays={reportStays}
@@ -786,6 +760,7 @@ export default function App() {
           />
         ) : activeTab === 'timeline' && timelineFilter?.type === 'device' && selectedDevice ? (
           <DeviceMapCard
+            key={selectedDevice.id}
             device={selectedDevice}
             locations={ownerLocationHistories[selectedDevice.id] ?? []}
             stays={ownerLocationStays[selectedDevice.id] ?? []}
@@ -1011,6 +986,7 @@ export default function App() {
               />
             ) : detail === 'airtag' && currentAirtag ? (
               <AirtagDetail
+                key={currentAirtag.id}
                 airtag={currentAirtag}
                 status={statuses[currentAirtag.id] ?? null}
                 stays={reportStays}
@@ -1038,6 +1014,7 @@ export default function App() {
               />
             ) : detail === 'device' && selectedDevice ? (
               <DeviceDetail
+                key={selectedDevice.id}
                 device={selectedDevice}
                 location={deviceLocationsById[selectedDevice.id] ?? null}
                 stays={ownerLocationStays[selectedDevice.id] ?? null}

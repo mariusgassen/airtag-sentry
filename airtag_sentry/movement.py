@@ -290,3 +290,22 @@ def device_already_reunited(
         raw_distance, device_location.horizontal_accuracy, current_primary_location.horizontal_accuracy
     )
     return distance <= cfg.away_distance_threshold_meters
+
+
+LOW_BATTERY_THRESHOLD_FRACTION = 0.2
+
+
+def is_airtag_low_battery(report: Report) -> bool:
+    """Whether an AirTag report carries a low or very-low battery bucket."""
+    return report.battery_level in ("low", "very_low")
+
+
+def is_device_low_battery(location: OwnerLocation, *, require_reported: bool = True) -> bool:
+    """Whether an owner-device reading represents a low (<20%), non-charging battery."""
+    if require_reported and not location.battery_reported:
+        return False
+    return (
+        location.battery_level is not None
+        and location.battery_level < LOW_BATTERY_THRESHOLD_FRACTION
+        and location.battery_status != "Charging"
+    )

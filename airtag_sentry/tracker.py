@@ -62,12 +62,14 @@ from airtag_sentry.movement import (
     evaluate_away,
     evaluate_device_away,
     evaluate_movement,
+    is_airtag_low_battery,
+    is_device_low_battery,
     is_low_confidence,
     is_object_displaced,
     is_speed_outlier,
     owner_already_reunited,
 )
-from airtag_sentry.notifiers import build_notifiers, notify_all
+from airtag_sentry.notifiers import build_notifiers, filter_notifiers, notify_all
 from airtag_sentry.notifiers.homeassistant import HomeAssistantPublisher, build_ha_publisher
 from airtag_sentry.owner_tracking import fetch_owner_device_locations
 from airtag_sentry.stays import match_place
@@ -93,6 +95,7 @@ _ALERT_TITLES = {
     # you (the actual signal this app exists to catch).
     "left_behind": "Zurückgelassen",
     "autonomous_movement": "Eigenständige Bewegung",
+    "low_battery": "Batteriestand niedrig",
 }
 
 # Which AppSettings switch gates a notification for each alert reason (see
@@ -104,11 +107,42 @@ _NOTIFY_SETTINGS_FIELD = {
     "stillstand_movement": "notify_on_stillstand_movement",
     "left_behind": "notify_on_left_behind",
     "autonomous_movement": "notify_on_autonomous_movement",
+    "low_battery": "notify_on_low_battery",
 }
 
 
 def _should_notify(settings: AppSettings, reason: str) -> bool:
     return getattr(settings, _NOTIFY_SETTINGS_FIELD[reason])
+
+
+def _is_snoozed(obj, now: dt.datetime | None = None) -> bool:
+    snoozed_until = getattr(obj, "alerts_snoozed_until", None)
+    if snoozed_until is None:
+        return False
+    ref = now or dt.datetime.now(dt.timezone.utc)
+    return snoozed_until > ref
+
+
+def _send_object_notification(
+    notifiers: list,
+    obj,
+    title: str,
+    message: str,
+    *,
+    data: dict[str, object] | None = None,
+) -> None:
+    if not notifiers:
+        notify_all(notifiers, title, message, data=data)
+        return
+    routed = filter_notifiers(
+        notifiers,
+        notify_telegram=getattr(obj, "notify_telegram", True),
+        notify_webpush=getattr(obj, "notify_webpush", True),
+    )
+    if not routed:
+        logger.info("Notification '%s' suppressed by per-object channel routing.", title)
+        return
+    notify_all(routed, title, message, data=data)
 
 
 def _at_named_place(conn, lat: float, lon: float) -> bool:
@@ -267,6 +301,58 @@ def _owner_location_for_away_check(
     return primary_owner_device_location_near(conn, near_timestamp)
 
 
+def _evaluate_device_low_battery_alerts(
+    cfg: Config,
+    conn,
+    notifiers,
+    settings: AppSettings,
+    devices: dict[str, object],
+    latest_locations: list[OwnerLocation],
+) -> None:
+    now = dt.datetime.now(dt.timezone.utc)
+    for location in latest_locations:
+        device = devices.get(location.device_id)
+        if device is None or _is_snoozed(device, now):
+            continue
+        if not is_device_low_battery(location):
+            continue
+        history = fetch_owner_device_location_history(conn, device.id, limit=2)
+        previous = history[1] if len(history) > 1 else None
+        if previous is None:
+            if not settings.movement_alert_on_backfill:
+                continue
+        elif is_device_low_battery(previous, require_reported=False):
+            continue
+
+        percent = round((location.battery_level or 0.0) * 100)
+        logger.info("[device %s] Low-battery alert (%d%%).", device.id, percent)
+        record_alert(
+            conn,
+            DbAlert(
+                reason="low_battery",
+                distance_meters=0.0,
+                owner_device_id=device.id,
+                owner_location_id=location.id,
+            ),
+        )
+        if not _should_notify(settings, "low_battery"):
+            logger.info("[device %s] 'low_battery' recorded but push disabled in settings.", device.id)
+            continue
+        name = device.display_name or device.name
+        address = get_or_fetch_geocode(conn, location.lat, location.lon).address
+        message = (
+            f"Der Batteriestand von {name} ist niedrig ({percent} %).\n"
+            f"{format_location_line(location.lat, location.lon, location.recorded_at, address, cfg.display_timezone)}"
+        )
+        _send_object_notification(
+            notifiers,
+            device,
+            _ALERT_TITLES["low_battery"],
+            message,
+            data={"object_type": "device", "object_id": device.id},
+        )
+
+
 def _evaluate_device_away_alerts(
     cfg: Config,
     conn,
@@ -303,6 +389,9 @@ def _evaluate_device_away_alerts(
     not whether the alert itself is kept in history.
     """
     devices = {d.id: d for d in list_owner_devices(conn)}
+    latest_locations = latest_owner_device_locations(conn)
+    if allow_live_fetch:
+        _evaluate_device_low_battery_alerts(cfg, conn, notifiers, settings, devices, latest_locations)
     if not any(d.is_primary for d in devices.values()):
         return
 
@@ -317,9 +406,13 @@ def _evaluate_device_away_alerts(
         min_confidence=settings.movement_min_confidence,
     )
 
-    for location in latest_owner_device_locations(conn):
+    now = dt.datetime.now(dt.timezone.utc)
+    for location in latest_locations:
         device = devices.get(location.device_id)
         if device is None or device.is_primary or not device.away_alert_enabled:
+            continue
+        if _is_snoozed(device, now):
+            logger.info("[device %s] Alerts snoozed - skipping away evaluation.", device.id)
             continue
 
         history = fetch_owner_device_location_history(conn, device.id, limit=2)
@@ -392,8 +485,9 @@ def _evaluate_device_away_alerts(
             owner_address,
             cfg.display_timezone,
         )
-        notify_all(
+        _send_object_notification(
             notifiers,
+            device,
             _ALERT_TITLES[reason],
             message,
             data={"object_type": "device", "object_id": device.id},
@@ -631,6 +725,12 @@ def _poll_airtag(
             airtag.id,
             len(newly_inserted),
         )
+    elif _is_snoozed(airtag):
+        logger.info(
+            "[%s] Alerts snoozed - skipping alert evaluation for %d new report(s).",
+            airtag.id,
+            len(newly_inserted),
+        )
     else:
         all_prior: list[Report] | None = None
         prior_timestamps: list[dt.datetime] = []
@@ -655,7 +755,8 @@ def _poll_airtag(
                 all_prior = fetch_reports_before(conn, airtag.id, newly_inserted[-1].timestamp)
                 prior_timestamps = [r.timestamp for r in all_prior]
             prior_reports = all_prior[: bisect.bisect_left(prior_timestamps, report.timestamp)]
-            alert = evaluate_movement(report, prior_reports, movement_cfg)
+            qualified_prior = [r for r in prior_reports if not is_low_confidence(r, movement_cfg)]
+            alert = evaluate_movement(report, qualified_prior, movement_cfg)
             if alert is not None:
                 logger.info("[%s] Movement alert '%s' (%.0f m).", airtag.id, alert.reason, alert.distance_meters)
                 record_alert(
@@ -673,8 +774,9 @@ def _poll_airtag(
                         f"{airtag.name} hat sich um {alert.distance_meters:.0f} m bewegt.\n"
                         f"{format_location_line(report.lat, report.lon, report.timestamp, address, cfg.display_timezone)}"
                     )
-                    notify_all(
+                    _send_object_notification(
                         notifiers,
+                        airtag,
                         _ALERT_TITLES[alert.reason],
                         message,
                         data={"object_type": "airtag", "object_id": airtag.id},
@@ -682,6 +784,38 @@ def _poll_airtag(
                     logger.info("[%s] '%s' push sent.", airtag.id, alert.reason)
                 else:
                     logger.info("[%s] '%s' recorded but push disabled in settings.", airtag.id, alert.reason)
+
+            if is_airtag_low_battery(report) and (
+                not qualified_prior or not is_airtag_low_battery(qualified_prior[-1])
+            ):
+                logger.info("[%s] Low-battery alert (%s).", airtag.id, report.battery_level)
+                record_alert(
+                    conn,
+                    DbAlert(
+                        airtag_id=airtag.id,
+                        reason="low_battery",
+                        distance_meters=0.0,
+                        report_id=report.id,
+                    ),
+                )
+                if _should_notify(settings, "low_battery"):
+                    battery_label = {"low": "Niedrig", "very_low": "Sehr niedrig"}.get(
+                        report.battery_level or "", report.battery_level or ""
+                    )
+                    address = get_or_fetch_geocode(conn, report.lat, report.lon).address
+                    low_msg = (
+                        f"Der Batteriestand von {airtag.name} ist niedrig ({battery_label}).\n"
+                        f"{format_location_line(report.lat, report.lon, report.timestamp, address, cfg.display_timezone)}"
+                    )
+                    _send_object_notification(
+                        notifiers,
+                        airtag,
+                        _ALERT_TITLES["low_battery"],
+                        low_msg,
+                        data={"object_type": "airtag", "object_id": airtag.id},
+                    )
+                else:
+                    logger.info("[%s] 'low_battery' recorded but push disabled in settings.", airtag.id)
 
             if not airtag.away_alert_enabled:
                 continue
@@ -702,7 +836,7 @@ def _poll_airtag(
                 logger.debug("[%s] Report at %s not away from the owner - no alert.", airtag.id, report.timestamp)
                 continue
 
-            if prior_reports:
+            if qualified_prior:
                 # AirTags report sporadically, so several new reports often
                 # arrive together (or across polls within minutes of each
                 # other) describing the same ongoing "away" episode, not a
@@ -710,19 +844,19 @@ def _poll_airtag(
                 # away, same as _evaluate_device_away_alerts does for owner
                 # devices. Without this, each new report in a catch-up burst
                 # re-notified on its own.
-                previous_report = prior_reports[-1]
+                previous_report = qualified_prior[-1]
                 previous_owner_location = primary_owner_device_location_near(conn, previous_report.timestamp)
                 if evaluate_away(previous_report, previous_owner_location, movement_cfg) is not None:
                     logger.debug("[%s] Already away as of the previous report - not a new event.", airtag.id)
                     continue  # already away as of the last report too - not a new event
 
-            object_moved = bool(prior_reports) and is_object_displaced(
+            object_moved = bool(qualified_prior) and is_object_displaced(
                 report.lat,
                 report.lon,
                 effective_accuracy(report),
-                prior_reports[-1].lat,
-                prior_reports[-1].lon,
-                effective_accuracy(prior_reports[-1]),
+                qualified_prior[-1].lat,
+                qualified_prior[-1].lon,
+                effective_accuracy(qualified_prior[-1]),
                 movement_cfg,
             )
             reason = "autonomous_movement" if object_moved else "left_behind"
@@ -762,8 +896,9 @@ def _poll_airtag(
                 owner_address,
                 cfg.display_timezone,
             )
-            notify_all(
+            _send_object_notification(
                 notifiers,
+                airtag,
                 _ALERT_TITLES[reason],
                 away_message,
                 data={"object_type": "airtag", "object_id": airtag.id},

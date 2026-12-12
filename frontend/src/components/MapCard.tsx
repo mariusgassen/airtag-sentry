@@ -205,7 +205,7 @@ function controlButton(label: string, onClick: (e: Event) => void): HTMLAnchorEl
   button.setAttribute('role', 'button')
   button.setAttribute('aria-label', label)
   button.title = label
-  button.style.cssText = 'display:flex;align-items:center;justify-content:center;color:#333'
+  button.style.cssText = 'display:flex;align-items:center;justify-content:center'
   L.DomEvent.on(button, 'click', (e) => {
     L.DomEvent.preventDefault(e)
     onClick(e)
@@ -243,7 +243,12 @@ export function FullscreenControl() {
     })
     button.innerHTML = EXPAND_SVG
     function sync() {
-      button.innerHTML = document.fullscreenElement === container ? COMPRESS_SVG : EXPAND_SVG
+      const active = document.fullscreenElement === container
+      button.innerHTML = active ? COMPRESS_SVG : EXPAND_SVG
+      const label = active ? 'Vollbild beenden' : 'Vollbild'
+      button.title = label
+      button.setAttribute('aria-label', label)
+      button.setAttribute('aria-pressed', String(active))
     }
     document.addEventListener('fullscreenchange', sync)
     const control = addControlButton(map, button)
@@ -549,7 +554,10 @@ export function HeatmapLayer<T extends { lat: number; lon: number; count: number
   }, [map])
 
   useEffect(() => {
-    if (buttonRef.current) buttonRef.current.style.background = visible ? 'var(--accent)' : ''
+    if (buttonRef.current) {
+      buttonRef.current.classList.toggle('leaflet-control-active', visible)
+      buttonRef.current.setAttribute('aria-pressed', String(visible))
+    }
     if (!visible) return
     const layer = (
       new HeatLayer(

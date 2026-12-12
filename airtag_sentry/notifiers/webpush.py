@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 class WebPushNotifier:
+    channel = "webpush"
     supports_data = True
 
     def __init__(self, database_url: str, cfg: WebPushConfig) -> None:

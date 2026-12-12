@@ -52,6 +52,7 @@ export const ALERT_REASON_LABELS: Record<string, string> = {
   stillstand_movement: 'Bewegung nach Stillstand',
   left_behind: 'Zurückgelassen',
   autonomous_movement: 'Eigenständige Bewegung',
+  low_battery: 'Batteriestand niedrig',
 }
 
 export function formatAlertReason(reason: string): string {
@@ -88,4 +89,31 @@ export function isLowBattery(level: string | number): boolean {
 export function formatDeviceBattery(level: number, status: string | null): string {
   const percent = `${Math.round(level * 100)} %`
   return status === 'Charging' ? `${percent} (lädt)` : percent
+}
+
+/** Compact human-readable dwell duration (e.g. "45 Min.", "2 Std. 15 Min."). */
+export function formatDuration(ms: number): string {
+  const totalMinutes = Math.max(0, Math.round(ms / 60_000))
+  if (totalMinutes < 60) return `${totalMinutes} Min.`
+  const totalHours = Math.floor(totalMinutes / 60)
+  const mins = totalMinutes % 60
+  if (totalHours < 24) {
+    return mins > 0 ? `${totalHours} Std. ${mins} Min.` : `${totalHours} Std.`
+  }
+  const days = Math.floor(totalHours / 24)
+  const hours = totalHours % 24
+  return hours > 0 ? `${days} ${days === 1 ? 'Tag' : 'Tage'} ${hours} Std.` : `${days} ${days === 1 ? 'Tag' : 'Tage'}`
+}
+
+/** Formats an active snooze timestamp ("bis 18:30" or "bis 14.12., 09:00"), or null if expired/unset. */
+export function formatSnoozeUntil(iso: string | null): string | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now()) return null
+  const today = new Date()
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (date.toDateString() === today.toDateString()) {
+    return `bis ${time}`
+  }
+  return `bis ${date.toLocaleDateString()} ${time}`
 }

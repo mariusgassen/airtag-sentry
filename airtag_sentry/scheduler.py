@@ -24,6 +24,10 @@ from airtag_sentry.tracker import poll_once
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_INTERVAL_MINUTES = 15
+_last_interval_minutes = _DEFAULT_INTERVAL_MINUTES
+
+
 def _run_poll(scheduler: BackgroundScheduler, cfg: Config) -> None:
     try:
         poll_once(cfg)
@@ -34,8 +38,17 @@ def _run_poll(scheduler: BackgroundScheduler, cfg: Config) -> None:
 
 
 def _schedule_next(scheduler: BackgroundScheduler, cfg: Config) -> None:
-    with get_conn(cfg.database_url) as conn:
-        interval_minutes = get_settings(conn).polling_interval_minutes
+    global _last_interval_minutes
+    try:
+        with get_conn(cfg.database_url) as conn:
+            interval_minutes = get_settings(conn).polling_interval_minutes
+        _last_interval_minutes = interval_minutes
+    except Exception:
+        interval_minutes = _last_interval_minutes
+        logger.exception(
+            "Failed to read polling_interval_minutes from DB; falling back to %d minute(s).",
+            interval_minutes,
+        )
     run_date = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=interval_minutes)
     scheduler.add_job(
         _run_poll,

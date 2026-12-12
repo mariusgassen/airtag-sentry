@@ -7,7 +7,9 @@ import {
   formatClusterRange,
   formatDayHeading,
   formatDeviceBattery,
+  formatDuration,
   formatRelative,
+  formatSnoozeUntil,
   isLowBattery,
 } from './format'
 
@@ -55,7 +57,16 @@ describe('format helpers', () => {
 
   it('formats alert reasons, device labels, and battery states', () => {
     expect(formatAlertReason('left_behind')).toBe('Zurückgelassen')
+    expect(formatAlertReason('low_battery')).toBe('Batteriestand niedrig')
     expect(formatAlertReason('unknown_code')).toBe('unknown_code')
+
+    expect(formatDuration(45 * 60_000)).toBe('45 Min.')
+    expect(formatDuration(135 * 60_000)).toBe('2 Std. 15 Min.')
+    expect(formatDuration(26 * 3600_000)).toBe('1 Tag 2 Std.')
+
+    expect(formatSnoozeUntil(null)).toBeNull()
+    expect(formatSnoozeUntil(new Date(2026, 2, 15, 13, 0, 0).toISOString())).toBeNull()
+    expect(formatSnoozeUntil(new Date(2026, 2, 15, 16, 30, 0).toISOString())).toContain('bis')
 
     expect(deviceLabel({ name: 'iPhone', display_name: null })).toBe('iPhone')
     expect(deviceLabel({ name: 'iPhone', display_name: 'Mein Handy' })).toBe('Mein Handy')

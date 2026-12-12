@@ -30,6 +30,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from findmy import FindMyAccessory, KeyPair
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -85,6 +86,8 @@ from airtag_sentry.db import (
     set_airtag_away_alert_enabled,
     set_airtag_enabled,
     set_airtag_key,
+    set_airtag_notification_channels,
+    set_airtag_snooze,
     set_airtags_order,
     set_carto_credentials,
     set_ha_api_token_hash,
@@ -299,6 +302,15 @@ class AirtagOrderIn(BaseModel):
     airtag_ids: list[str]
 
 
+class SnoozeIn(BaseModel):
+    duration_minutes: int | None = Field(default=None, ge=1, le=43200)
+
+
+class NotificationChannelsIn(BaseModel):
+    notify_telegram: bool
+    notify_webpush: bool
+
+
 class SettingsIn(BaseModel):
     polling_interval_minutes: int = Field(gt=0)
     movement_distance_threshold_meters: float = Field(gt=0)
@@ -317,18 +329,19 @@ class SettingsIn(BaseModel):
     notify_on_autonomous_movement: bool
     movement_min_confidence: int = Field(ge=1, le=3)
     history_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    notify_on_low_battery: bool = True
 
 
 class NamedPlaceIn(BaseModel):
     name: str
-    lat: float
-    lon: float
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
     radius_meters: float = Field(gt=0)
 
 
 class GeocodeCorrectionIn(BaseModel):
-    lat: float
-    lon: float
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
     corrected_name: str
 
 
@@ -398,6 +411,17 @@ class OwnerDeviceAwayAlertIn(BaseModel):
     enabled: bool
 
 
+class OwnerDeviceSnoozeIn(BaseModel):
+    device_id: str
+    duration_minutes: int | None = Field(default=None, ge=1, le=43200)
+
+
+class OwnerDeviceNotificationChannelsIn(BaseModel):
+    device_id: str
+    notify_telegram: bool
+    notify_webpush: bool
+
+
 class OwnerDevicePlaySoundIn(BaseModel):
     device_id: str
 
@@ -425,10 +449,27 @@ class CartoApiKeyIn(BaseModel):
 
 class MqttSettingsIn(BaseModel):
     host: str
-    port: int = 1883
+    port: int = Field(default=1883, ge=1, le=65535)
     username: str | None = None
     password: str | None = None
     use_tls: bool = False
+
+
+def _airtag_dict(airtag, *, has_key: bool) -> dict[str, Any]:
+    return {
+        "id": airtag.id,
+        "name": airtag.name,
+        "has_key": has_key,
+        "icon": airtag.icon,
+        "color": airtag.color,
+        "away_alert_enabled": airtag.away_alert_enabled,
+        "enabled": airtag.enabled,
+        "alerts_snoozed_until": (
+            airtag.alerts_snoozed_until.isoformat() if airtag.alerts_snoozed_until else None
+        ),
+        "notify_telegram": airtag.notify_telegram,
+        "notify_webpush": airtag.notify_webpush,
+    }
 
 
 def _slugify(name: str) -> str:
@@ -713,18 +754,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         with get_conn(cfg.database_url) as conn:
             airtags = list_airtags(conn)
             keyed_ids = list_keyed_airtag_ids(conn)
-        return [
-            {
-                "id": a.id,
-                "name": a.name,
-                "has_key": a.id in keyed_ids,
-                "icon": a.icon,
-                "color": a.color,
-                "away_alert_enabled": a.away_alert_enabled,
-                "enabled": a.enabled,
-            }
-            for a in airtags
-        ]
+        return [_airtag_dict(a, has_key=a.id in keyed_ids) for a in airtags]
 
     @app.post("/api/airtags")
     def create_airtag_route(body: AirtagIn):
@@ -740,15 +770,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 slug = f"{base_slug}-{suffix}"
                 suffix += 1
             record = create_airtag(conn, slug, name)
-        return {
-            "id": record.id,
-            "name": record.name,
-            "has_key": False,
-            "icon": record.icon,
-            "color": record.color,
-            "away_alert_enabled": record.away_alert_enabled,
-            "enabled": record.enabled,
-        }
+        return _airtag_dict(record, has_key=False)
 
     @app.patch("/api/airtags/{airtag_id}")
     def rename_airtag_route(airtag_id: str, body: AirtagIn):
@@ -788,6 +810,38 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             _resolve_airtag_id(conn, airtag_id)
             record = set_airtag_enabled(conn, airtag_id, body.enabled)
         return {"id": record.id, "enabled": record.enabled}
+
+    @app.patch("/api/airtags/{airtag_id}/snooze")
+    def set_airtag_snooze_route(airtag_id: str, body: SnoozeIn):
+        """Temporarily mute alerts for one AirTag - mirrors PATCH /api/owner-devices/snooze."""
+        snoozed_until = (
+            dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=body.duration_minutes)
+            if body.duration_minutes is not None
+            else None
+        )
+        with get_conn(cfg.database_url) as conn:
+            _resolve_airtag_id(conn, airtag_id)
+            record = set_airtag_snooze(conn, airtag_id, snoozed_until)
+        return {
+            "id": record.id,
+            "alerts_snoozed_until": (
+                record.alerts_snoozed_until.isoformat() if record.alerts_snoozed_until else None
+            ),
+        }
+
+    @app.patch("/api/airtags/{airtag_id}/notifications")
+    def set_airtag_notifications_route(airtag_id: str, body: NotificationChannelsIn):
+        """Per-AirTag notification channel routing - mirrors PATCH /api/owner-devices/notifications."""
+        with get_conn(cfg.database_url) as conn:
+            _resolve_airtag_id(conn, airtag_id)
+            record = set_airtag_notification_channels(
+                conn, airtag_id, body.notify_telegram, body.notify_webpush
+            )
+        return {
+            "id": record.id,
+            "notify_telegram": record.notify_telegram,
+            "notify_webpush": record.notify_webpush,
+        }
 
     @app.put("/api/airtags/order")
     def set_airtags_order_route(body: AirtagOrderIn):
@@ -894,9 +948,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         with get_conn(cfg.database_url) as conn:
             resolved = _resolve_airtag_id(conn, airtag_id)
             name = _airtag_name(conn, resolved)
-            reports = fetch_reports(conn, resolved, limit=None)
-        if since is not None:
-            reports = [r for r in reports if r.timestamp >= since]
+            reports = fetch_reports(conn, resolved, limit=None, since=since)
         stem = safe_filename_part(name, fallback=resolved)
         if format == "gpx":
             content = points_to_gpx(name, [(r.timestamp, r.lat, r.lon) for r in reports])
@@ -1178,6 +1230,31 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Unknown device_id '{body.device_id}'")
         return dataclasses.asdict(device)
 
+    @app.patch("/api/owner-devices/snooze")
+    def set_owner_device_snooze_route(body: OwnerDeviceSnoozeIn):
+        """Temporarily mute alerts for one owner device - mirrors PATCH /api/airtags/{id}/snooze."""
+        snoozed_until = (
+            dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=body.duration_minutes)
+            if body.duration_minutes is not None
+            else None
+        )
+        with get_conn(cfg.database_url) as conn:
+            device = owner_tracking.set_device_snooze(conn, body.device_id, snoozed_until)
+        if device is None:
+            raise HTTPException(status_code=404, detail=f"Unknown device_id '{body.device_id}'")
+        return dataclasses.asdict(device)
+
+    @app.patch("/api/owner-devices/notifications")
+    def set_owner_device_notifications_route(body: OwnerDeviceNotificationChannelsIn):
+        """Per-device notification channel routing - mirrors PATCH /api/airtags/{id}/notifications."""
+        with get_conn(cfg.database_url) as conn:
+            device = owner_tracking.set_device_notification_channels(
+                conn, body.device_id, body.notify_telegram, body.notify_webpush
+            )
+        if device is None:
+            raise HTTPException(status_code=404, detail=f"Unknown device_id '{body.device_id}'")
+        return dataclasses.asdict(device)
+
     @app.post("/api/owner-devices/play-sound")
     def play_owner_device_sound_route(body: OwnerDevicePlaySoundIn):
         """Live "play sound" request - see owner_tracking.play_sound for why
@@ -1287,9 +1364,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             if device is None:
                 raise HTTPException(status_code=404, detail=f"Unknown device_id '{device_id}'")
             name = device.display_name or device.name
-            locations = fetch_owner_device_location_history(conn, device_id, limit=None)
-        if since is not None:
-            locations = [loc for loc in locations if loc.recorded_at >= since]
+            locations = fetch_owner_device_location_history(conn, device_id, limit=None, since=since)
         stem = safe_filename_part(name, fallback="device")
         if format == "gpx":
             content = points_to_gpx(name, [(loc.recorded_at, loc.lat, loc.lon) for loc in locations])
@@ -1437,6 +1512,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                     "anchor_id": item.anchor_id,
                     "anchor_recorded_at": (
                         item.anchor_recorded_at.isoformat() if item.anchor_recorded_at else None
+                    ),
+                    "anchor_timestamp": (
+                        item.anchor_timestamp.isoformat() if item.anchor_timestamp else None
                     ),
                 }
                 for item in items
@@ -1686,22 +1764,27 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         returns 200 once the request is confirmed to be genuinely from
         Telegram, since a non-2xx makes Telegram retry the same update."""
         secret_header = request.headers.get("x-telegram-bot-api-secret-token")
-        with get_conn(cfg.database_url) as conn:
-            creds = get_telegram_credentials(conn)
-            if (
-                creds is None
-                or not creds.bot_commands_enabled
-                or not creds.webhook_secret
-                or secret_header is None
-                or not secrets.compare_digest(secret_header, creds.webhook_secret)
-            ):
-                raise HTTPException(status_code=401, detail="Unauthorized")
-            bot_token = keystore.decrypt(cfg.key_encryption_key, creds.bot_token_encrypted)
-            try:
-                update = await request.json()
-                telegram_bot.handle_update(conn, bot_token, creds.chat_id, update, cfg.display_timezone)
-            except Exception:
-                logger.exception("Telegram webhook handler failed.")
+        raw_body = await request.body()
+
+        def _process() -> None:
+            with get_conn(cfg.database_url) as conn:
+                creds = get_telegram_credentials(conn)
+                if (
+                    creds is None
+                    or not creds.bot_commands_enabled
+                    or not creds.webhook_secret
+                    or secret_header is None
+                    or not secrets.compare_digest(secret_header, creds.webhook_secret)
+                ):
+                    raise HTTPException(status_code=401, detail="Unauthorized")
+                bot_token = keystore.decrypt(cfg.key_encryption_key, creds.bot_token_encrypted)
+                try:
+                    update = json.loads(raw_body)
+                    telegram_bot.handle_update(conn, bot_token, creds.chat_id, update, cfg.display_timezone)
+                except Exception:
+                    logger.exception("Telegram webhook handler failed.")
+
+        await run_in_threadpool(_process)
         return {"ok": True}
 
     @app.get("/api/notifications/mqtt")
@@ -1802,11 +1885,11 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 raise HTTPException(status_code=401, detail="Unauthorized")
 
             objects = []
+            reports_by_id = latest_reports_by_airtag(conn)
             for airtag in list_airtags(conn, only_enabled=True):
-                reports = fetch_reports(conn, airtag.id, limit=1)
-                if not reports:
+                report = reports_by_id.get(airtag.id)
+                if report is None:
                     continue
-                report = reports[0]
                 objects.append(
                     {
                         "id": f"airtag_{airtag.id}",

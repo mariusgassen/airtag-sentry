@@ -36,7 +36,10 @@ export function EditableCircle({
 }) {
   const map = useMap()
   const onChangeRef = useRef(onChange)
-  onChangeRef.current = onChange
+
+  useEffect(() => {
+    onChangeRef.current = onChange
+  }, [onChange])
 
   useEffect(() => {
     const circle = L.circle(center, {

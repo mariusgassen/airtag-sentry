@@ -70,7 +70,9 @@ from airtag_sentry.db import (
     set_owner_device_appearance,
     set_owner_device_away_alert_enabled,
     set_owner_device_enabled,
+    set_owner_device_notification_channels,
     set_owner_device_primary,
+    set_owner_device_snooze,
     set_owner_devices_order,
     set_owner_include_family_devices,
     upsert_owner_devices,
@@ -571,6 +573,18 @@ def set_device_appearance(conn, device_id: str, icon: str | None, color: str | N
 
 def set_device_away_alert_enabled(conn, device_id: str, enabled: bool) -> OwnerDevice | None:
     return set_owner_device_away_alert_enabled(conn, device_id, enabled)
+
+
+def set_device_snooze(
+    conn, device_id: str, snoozed_until: dt.datetime | None
+) -> OwnerDevice | None:
+    return set_owner_device_snooze(conn, device_id, snoozed_until)
+
+
+def set_device_notification_channels(
+    conn, device_id: str, notify_telegram: bool, notify_webpush: bool
+) -> OwnerDevice | None:
+    return set_owner_device_notification_channels(conn, device_id, notify_telegram, notify_webpush)
 
 
 def set_devices_order(conn, device_ids: list[str]) -> None:

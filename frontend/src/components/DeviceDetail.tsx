@@ -6,18 +6,19 @@ import {
   renameOwnerDevice,
   setOwnerDeviceAppearance,
   setOwnerDeviceAwayAlertEnabled,
+  setOwnerDeviceNotificationChannels,
+  setOwnerDeviceSnooze,
 } from '../api'
 import { airtagColor, glyphColor, PALETTE } from '../airtagColor'
 import { DEVICE_ICON_COMPONENTS, DEVICE_ICON_LABELS, DEVICE_ICON_NAMES } from '../deviceIconRegistry'
 import { deviceLabel, formatAlertReason, formatDeviceBattery, formatRelative, isLowBattery } from '../format'
 import { DeviceAvatar } from './DeviceAvatar'
-import { HistoryStepper, Row, Section, Switch } from './AirtagDetail'
+import { ExportSection, HistoryStepper, NotificationRoutingSection, Row, Section, SnoozeSection, Switch } from './AirtagDetail'
 import {
   BellIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
-  DownloadIcon,
   PaletteIcon,
   PencilIcon,
   PersonIcon,
@@ -226,6 +227,23 @@ export function DeviceDetail({
             )}
           </Section>
 
+          <SnoozeSection
+            snoozedUntil={device.alerts_snoozed_until}
+            onSnooze={async (minutes) => {
+              await setOwnerDeviceSnooze(device.id, minutes)
+              await onChanged()
+            }}
+          />
+
+          <NotificationRoutingSection
+            notifyTelegram={device.notify_telegram}
+            notifyWebpush={device.notify_webpush}
+            onChange={async ({ notifyTelegram, notifyWebpush }) => {
+              await setOwnerDeviceNotificationChannels(device.id, notifyTelegram, notifyWebpush)
+              await onChanged()
+            }}
+          />
+
           <Section>
             <Row
               icon={<ClockIcon className="h-5 w-5" />}
@@ -241,31 +259,7 @@ export function DeviceDetail({
             />
           </Section>
 
-          <Section>
-            <Row
-              icon={<DownloadIcon className="h-5 w-5" />}
-              label="Verlauf exportieren"
-              trailing={
-                <span className="flex items-center gap-1.5">
-                  <a
-                    href={ownerDeviceExportUrl(device.id, 'csv')}
-                    download
-                    className="rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:opacity-80"
-                  >
-                    CSV
-                  </a>
-                  <a
-                    href={ownerDeviceExportUrl(device.id, 'gpx')}
-                    download
-                    className="rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:opacity-80"
-                  >
-                    GPX
-                  </a>
-                </span>
-              }
-              bordered={false}
-            />
-          </Section>
+          <ExportSection exportUrl={(format, days) => ownerDeviceExportUrl(device.id, format, days)} />
         </div>
       </div>
     </div>

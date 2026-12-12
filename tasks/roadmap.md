@@ -26,54 +26,49 @@ last-known phone location.
 
 Status: **done** — see `tasks/todo.md` v11.
 
-## 2. Visualize owner location on the map
+## 2. Visualize owner location on the map — done
 
-Fast-follow to (1): a distinct marker for the owner's last-known position,
-reusing `MapCard.tsx`'s existing pulsing "Aktueller Standort" dot pattern
-but sourced from the new `GET /api/owner-location` endpoint instead of the
-browser's own geolocation. Small, mostly frontend.
+Shipped in `OverviewMap.tsx` and `MapCard.tsx`: enabled owner devices render
+their latest markers and optional dashed recent-trail overlays (`OwnerTrails`)
+sourced from `GET /api/owner-device-locations` and
+`GET /api/owner-devices/history`.
 
-## 3. Home/geofence zone
+## 3. Home/geofence zone — done (named places + left-behind suppression)
 
-Traccar-style: define a home/safe zone (radius or drawn polygon) per AirTag
-or globally; alert specifically on leaving it, with optional dwell-time and
-schedule rules (e.g. only armed overnight). Doesn't need any phone-tracking
-infrastructure at all — a good self-contained complement to (1)/(2) for
-anyone who doesn't want a second Apple login, and a proven pattern (Traccar
-users rely on this as their primary alerting mechanism).
+Named geofences (`SettingsPlaces.tsx`, `named_places` table) label stays and
+suppress routine `left_behind` pushes at known locations. Optional per-place
+arming schedules and enter/exit alerting remain future ideas.
 
-## 4. Alert history view
+## 4. Alert history view — done
 
-The `alerts` table already stores full history; the dashboard only ever
-surfaces the single latest one (`/api/status`'s `last_alert`). Cheap, high
-value: a scrollable list per AirTag, same shape as the "Zeitachse" tab's
-own per-object feed (`TimelinePage.tsx`).
+Shipped via `GET /api/alerts` and the `Alarme` mode in `TimelinePage.tsx`.
 
-## 5. Trip/stop report per AirTag
+## 5. Trip/stop report per AirTag — done
 
-Traccar-style: "here's every place it stayed more than X minutes this
-week," built entirely from existing `location_reports` — no new data
-source needed, just a report view over what's already stored.
+Surfaced in `TimelinePage.tsx` ("Statistik" mode) alongside `Aufenthalte` and
+`Alarme`, aggregating stay count and total dwell duration per place/label for
+AirTags and owner devices alike from the active filter/time range.
 
-## 6. Per-AirTag alert snooze
+## 6. Per-AirTag alert snooze — done
 
-Mute alerts for a chosen duration (e.g. "I'm riding my own bike right now")
-without touching the global movement thresholds in Settings. Standard
-false-positive-fatigue mitigation for any motion-based alarm.
+Implemented for both AirTags and owner devices (`alerts_snoozed_until` column,
+`PATCH /api/airtags/{id}/snooze`, `PATCH /api/owner-devices/snooze`, controls in
+`AirtagDetail.tsx` and `DeviceDetail.tsx`), muting movement, away, and
+low-battery alert evaluation until the chosen deadline while still recording
+location history.
 
-## 7. Per-AirTag notification routing
+## 7. Per-AirTag notification routing — done
 
-Every configured notifier (Telegram/push) currently fires for every
-AirTag. Multi-item households may want e.g. only Telegram for the bike,
-only push for the backpack.
+Implemented for both AirTags and owner devices (`notify_telegram` /
+`notify_webpush` flags on `airtags` and `owner_devices`, `PATCH` routes, and
+channel toggles in `AirtagDetail.tsx` / `DeviceDetail.tsx`).
 
-## 8. Location-history retention/pruning
+## 8. Location-history retention/pruning — done
 
-`location_reports` grows unbounded. Add a retention-period setting and a
-periodic prune job (or a `DELETE ... WHERE timestamp < now() - interval`
-run alongside the scheduler).
+Shipped via `history_retention_days` in `settings` (`SettingsTracking.tsx`)
+and `db.prune_old_history()` running at the end of `tracker.poll_once()`.
 
-## 9. Battery-level surfacing — done (surfacing only)
+## 9. Battery-level surfacing & alerting — done
 
 Confirmed against both sources: `FindMy.py`'s `LocationReport.status` byte's
 top 2 bits decode to a qualitative reading (`full`/`medium`/`low`/`very_low`,
@@ -94,9 +89,9 @@ Map popups (`MapCard.tsx`'s AirTag pin and its other-owner-devices markers,
 `DeviceMapCard.tsx`'s pin) now show it too, via a shared `BatteryRow` -
 same low-battery red-text treatment as the detail headers.
 
-Not yet done, left as a fast-follow: no low-battery alerting (a dying
-AirTag/phone silently going quiet is still just "no new reports", not a
-distinct alert reason).
+Low-battery alerting (`low_battery` reason, gated by `notify_on_low_battery`
+in Settings) fires on transition into low battery (`low`/`very_low` for
+AirTags, `< 20%` and not charging for reported owner-device readings).
 
 ## 14. Home Assistant integration — done
 
@@ -138,10 +133,10 @@ Status: **done** — see `tasks/todo.md` v12. The `login`/`login-owner` CLI
 subcommands were removed entirely rather than kept as a redundant second
 path.
 
-## 11. CSV/GPX export
+## 11. CSV/GPX export — done
 
-Export an AirTag's location history for a given period — useful when
-reporting a theft to police.
+Shipped via `export.py` and `/api/reports/export` + `/api/owner-devices/history/export`
+with export actions in `AirtagDetail.tsx` and `DeviceDetail.tsx`.
 
 ## 12. Fallback: upload an existing `account.json` instead of live login - done
 

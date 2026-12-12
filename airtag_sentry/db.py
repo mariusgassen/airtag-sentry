@@ -36,6 +36,13 @@ class AirtagRecord:
     # False = hidden: not polled, not listed anywhere, but key and history are
     # kept. Mirrors OwnerDevice.enabled.
     enabled: bool = True
+    # When set and in the future, alert evaluation/notifications for this
+    # AirTag are muted while location history continues to be recorded.
+    alerts_snoozed_until: dt.datetime | None = None
+    # Per-object notification channel routing (defaults true for parity with
+    # prior behavior).
+    notify_telegram: bool = True
+    notify_webpush: bool = True
 
 
 @dataclasses.dataclass(frozen=True)
@@ -92,6 +99,7 @@ class AlertHistoryItem:
     lon: float | None
     anchor_id: int | None
     anchor_recorded_at: dt.datetime | None
+    anchor_timestamp: dt.datetime | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -198,6 +206,9 @@ class OwnerDevice:
     # presentation-only, not part of a device's identity, so tests comparing
     # OwnerDevice instances for equality don't need to track it.
     sort_order: int = dataclasses.field(default=0, compare=False)
+    alerts_snoozed_until: dt.datetime | None = None
+    notify_telegram: bool = True
+    notify_webpush: bool = True
 
 
 @dataclasses.dataclass(frozen=True)
@@ -303,6 +314,7 @@ class AppSettings:
     movement_min_confidence: int = 1
     # Optional rolling retention window in days (None = keep history forever).
     history_retention_days: int | None = None
+    notify_on_low_battery: bool = True
 
 
 @contextmanager
@@ -311,7 +323,10 @@ def get_conn(database_url: str) -> Iterator[psycopg.Connection]:
         yield conn
 
 
-_AIRTAG_COLUMNS = "id, name, icon, color, away_alert_enabled, sort_order, enabled"
+_AIRTAG_COLUMNS = (
+    "id, name, icon, color, away_alert_enabled, sort_order, enabled, "
+    "alerts_snoozed_until, notify_telegram, notify_webpush"
+)
 
 
 def create_airtag(conn: psycopg.Connection, airtag_id: str, name: str) -> AirtagRecord:
@@ -393,6 +408,34 @@ def set_airtag_enabled(conn: psycopg.Connection, airtag_id: str, enabled: bool) 
         cur.execute(
             f"UPDATE airtags SET enabled = %s WHERE id = %s RETURNING {_AIRTAG_COLUMNS}",
             (enabled, airtag_id),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return AirtagRecord(*row) if row else None
+
+
+def set_airtag_snooze(
+    conn: psycopg.Connection, airtag_id: str, snoozed_until: dt.datetime | None
+) -> AirtagRecord | None:
+    """Mirrors set_owner_device_snooze."""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"UPDATE airtags SET alerts_snoozed_until = %s WHERE id = %s RETURNING {_AIRTAG_COLUMNS}",
+            (snoozed_until, airtag_id),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return AirtagRecord(*row) if row else None
+
+
+def set_airtag_notification_channels(
+    conn: psycopg.Connection, airtag_id: str, notify_telegram: bool, notify_webpush: bool
+) -> AirtagRecord | None:
+    """Mirrors set_owner_device_notification_channels."""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"UPDATE airtags SET notify_telegram = %s, notify_webpush = %s WHERE id = %s RETURNING {_AIRTAG_COLUMNS}",
+            (notify_telegram, notify_webpush, airtag_id),
         )
         row = cur.fetchone()
     conn.commit()
@@ -624,7 +667,8 @@ def list_alerts(
                 COALESCE(lr.lat, odl.lat),
                 COALESCE(lr.lon, odl.lon),
                 a.report_id,
-                odl.recorded_at
+                odl.recorded_at,
+                COALESCE(lr."timestamp", odl.recorded_at)
             FROM alerts a
             LEFT JOIN airtags at ON a.airtag_id = at.id
             LEFT JOIN owner_devices od ON a.owner_device_id = od.id
@@ -983,6 +1027,7 @@ _SETTINGS_COLUMNS = (
     "notify_on_autonomous_movement",
     "movement_min_confidence",
     "history_retention_days",
+    "notify_on_low_battery",
 )
 
 
@@ -1015,6 +1060,7 @@ def update_settings(conn: psycopg.Connection, settings: AppSettings) -> AppSetti
                 notify_on_autonomous_movement = %s,
                 movement_min_confidence = %s,
                 history_retention_days = %s,
+                notify_on_low_battery = %s,
                 updated_at = now()
             WHERE id = 1
             """,
@@ -1036,6 +1082,7 @@ def update_settings(conn: psycopg.Connection, settings: AppSettings) -> AppSetti
                 settings.notify_on_autonomous_movement,
                 settings.movement_min_confidence,
                 settings.history_retention_days,
+                settings.notify_on_low_battery,
             ),
         )
     conn.commit()
@@ -1099,7 +1146,8 @@ def upsert_owner_devices(conn: psycopg.Connection, devices: list[dict], seen_at:
 
 _OWNER_DEVICE_COLUMNS = (
     "id, name, device_type, enabled, is_primary, display_name, icon, color, "
-    "away_alert_enabled, last_seen_at, sort_order"
+    "away_alert_enabled, last_seen_at, sort_order, alerts_snoozed_until, "
+    "notify_telegram, notify_webpush"
 )
 
 
@@ -1209,6 +1257,35 @@ def set_owner_device_away_alert_enabled(conn: psycopg.Connection, device_id: str
         cur.execute(
             f"UPDATE owner_devices SET away_alert_enabled = %s WHERE id = %s RETURNING {_OWNER_DEVICE_COLUMNS}",
             (enabled, device_id),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return OwnerDevice(*row) if row else None
+
+
+def set_owner_device_snooze(
+    conn: psycopg.Connection, device_id: str, snoozed_until: dt.datetime | None
+) -> OwnerDevice | None:
+    """Mirrors set_airtag_snooze."""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"UPDATE owner_devices SET alerts_snoozed_until = %s WHERE id = %s RETURNING {_OWNER_DEVICE_COLUMNS}",
+            (snoozed_until, device_id),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return OwnerDevice(*row) if row else None
+
+
+def set_owner_device_notification_channels(
+    conn: psycopg.Connection, device_id: str, notify_telegram: bool, notify_webpush: bool
+) -> OwnerDevice | None:
+    """Mirrors set_airtag_notification_channels."""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"UPDATE owner_devices SET notify_telegram = %s, notify_webpush = %s WHERE id = %s "
+            f"RETURNING {_OWNER_DEVICE_COLUMNS}",
+            (notify_telegram, notify_webpush, device_id),
         )
         row = cur.fetchone()
     conn.commit()

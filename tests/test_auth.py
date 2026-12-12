@@ -63,7 +63,10 @@ def test_import_session_writes_valid_session_to_store_path(tmp_path):
 
     assert auth.is_connected(cfg)
     restored = auth.restore_account(cfg)
-    assert restored.login_state == LoginState.LOGGED_IN
+    try:
+        assert restored.login_state == LoginState.LOGGED_IN
+    finally:
+        auth.close_account(restored)
 
 
 def test_import_session_rejects_malformed_session_json(tmp_path):

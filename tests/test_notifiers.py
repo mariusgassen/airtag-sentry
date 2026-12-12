@@ -227,3 +227,15 @@ def test_notify_all_forwards_data_only_to_supporting_notifiers():
 
     assert received_plain == [("Alarm", "Bewegung")]
     assert received_data == [("Alarm", "Bewegung", {"object_type": "device", "object_id": "d1"})]
+
+
+def test_filter_notifiers_routes_by_channel():
+    from airtag_sentry.notifiers import filter_notifiers
+
+    tg = TelegramNotifier("tok", "chat")
+    wp = WebPushNotifier("postgresql://unused", WebPushConfig(public_key="p", private_key="k", subject="mailto:a@b"))
+
+    assert filter_notifiers([tg, wp], notify_telegram=True, notify_webpush=True) == [tg, wp]
+    assert filter_notifiers([tg, wp], notify_telegram=True, notify_webpush=False) == [tg]
+    assert filter_notifiers([tg, wp], notify_telegram=False, notify_webpush=True) == [wp]
+    assert filter_notifiers([tg, wp], notify_telegram=False, notify_webpush=False) == []

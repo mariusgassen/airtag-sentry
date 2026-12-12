@@ -139,6 +139,17 @@ export function SettingsNotifications({
             )
           }
         />
+        <Row
+          label="Batteriestand niedrig"
+          trailing={
+            settings && (
+              <Switch
+                checked={settings.notify_on_low_battery}
+                onChange={(v) => update({ notify_on_low_battery: v }, { immediate: true })}
+              />
+            )
+          }
+        />
       </Section>
       <p className="mb-2 px-1 text-[0.72rem] text-[var(--text-secondary)]">
         "Zurückgelassen": du hast dich von einem stillstehenden Objekt entfernt - routinemäßig, z. B. wenn
