@@ -117,28 +117,26 @@ def test_login_page_is_never_cached(client):
     assert resp.headers["cache-control"] == "no-store"
 
 
-def test_second_login_link_supersedes_the_first(client, monkeypatch):
-    # authlib's Starlette integration keeps only the most recently minted
-    # state per session (it drops older _state_authentik_* keys itself, to
-    # bound the signed session cookie's size) - unlike the old hand-rolled
-    # GitHub flow, which had to tolerate many concurrent pending states
-    # because every hit to /login (including background PWA wake-ups
-    # redirected there while logged out) minted a fresh one. That's no
-    # longer true here: only an explicit click on /auth/login's button mints
-    # a state, so this single-slot behavior is a non-issue in practice, not
-    # a regression to guard against - this test just documents it.
+def test_pending_login_states_are_bounded_in_session_cookie(client, monkeypatch):
+    # authlib >= 1.10's Starlette integration keeps up to 5 pending states
+    # per session cookie (_max_states_without_cache = 5) and evicts the oldest
+    # once a new one pushes past that cap, bounding the signed session cookie
+    # size while still tolerating a couple of concurrent login tabs.
     _mock_oidc(client, monkeypatch)
 
-    first_state = _extract_state(client.get("/auth/login"))
-    second_state = _extract_state(client.get("/auth/login"))
-    assert first_state != second_state
+    states = [_extract_state(client.get("/auth/login")) for _ in range(6)]
+    assert len(set(states)) == 6
 
-    stale = client.get(f"/auth/callback?code=abc&state={first_state}")
-    assert stale.status_code == 403
+    evicted = client.get(f"/auth/callback?code=abc&state={states[0]}")
+    assert evicted.status_code == 403
 
-    current = client.get(f"/auth/callback?code=abc&state={second_state}")
-    assert current.status_code == 302
-    assert current.headers["location"] == "/"
+    earlier = client.get(f"/auth/callback?code=abc&state={states[1]}")
+    assert earlier.status_code == 302
+    assert earlier.headers["location"] == "/"
+
+    latest = client.get(f"/auth/callback?code=abc&state={states[-1]}")
+    assert latest.status_code == 302
+    assert latest.headers["location"] == "/"
 
 
 def test_callback_rejects_unknown_state(client, monkeypatch):
