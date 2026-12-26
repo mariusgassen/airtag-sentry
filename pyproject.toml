@@ -16,7 +16,7 @@ dependencies = [
     "requests>=2.34.2",
     # authlib 1.8+ uses httpx2 for its async OAuth2/OIDC client (falling back
     # to httpx with a deprecation warning on every request if httpx2 is missing).
-    "authlib>=1.9.11,<1.10",
+    "authlib>=1.9.11,<1.11",
     "httpx2>=2.18.1",
     "pywebpush>=2.5.0",
     "py-vapid>=1.9.6",
