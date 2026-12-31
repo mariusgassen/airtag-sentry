@@ -1,5 +1,6 @@
 import contextlib
 import datetime as dt
+import threading
 import types
 from unittest.mock import MagicMock
 
@@ -65,3 +66,20 @@ def test_run_poll_schedules_next_even_when_poll_raises(monkeypatch):
     scheduler._run_poll(fake_sched, cfg)
 
     assert scheduled == [(fake_sched, cfg)]
+
+
+def test_late_poll_still_runs_instead_of_ending_the_poll_chain(monkeypatch):
+    """Regression test: a poll that woke up 3s late was dropped as a misfire, and
+    since each poll schedules the next one, automatic polling stopped for days."""
+    monkeypatch.setattr(scheduler, "_schedule_next", lambda sched, cfg: None)
+    first_ran, late_ran = threading.Event(), threading.Event()
+    monkeypatch.setattr(scheduler, "poll_once", lambda _cfg: first_ran.set())
+
+    sched = scheduler.start_scheduler(object())
+    try:
+        assert first_ran.wait(5)
+        late = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=30)
+        sched.add_job(late_ran.set, "date", run_date=late)
+        assert late_ran.wait(5)
+    finally:
+        sched.shutdown()

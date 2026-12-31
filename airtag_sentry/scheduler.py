@@ -68,7 +68,10 @@ def start_scheduler(cfg: Config) -> BackgroundScheduler:
     doesn't block the FastAPI startup that calls it (and thus `/health`)
     on an Apple round-trip - it runs on the scheduler's own thread instead.
     """
-    scheduler = BackgroundScheduler()
+    # Every poll schedules its own successor, so a skipped run ends polling for
+    # good. APScheduler's default grace time of 1s drops a job that wakes up
+    # slightly late (e.g. a briefly stalled host) - None always runs it instead.
+    scheduler = BackgroundScheduler(job_defaults={"misfire_grace_time": None})
     scheduler.add_job(_run_poll, args=[scheduler, cfg], id="poll_once")
     scheduler.start()
     return scheduler
