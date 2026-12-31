@@ -52,14 +52,6 @@ def test_fetch_owner_device_locations_returns_empty_when_not_connected(monkeypat
     assert owner_tracking.fetch_owner_device_locations(cfg=None, conn=None) == []
 
 
-class _FakeStopEvent:
-    def __init__(self):
-        self.was_set = False
-
-    def set(self):
-        self.was_set = True
-
-
 class _FakeDevice:
     """Mirrors the two facts about pyicloud's real AppleDevice that matter here:
     `.location` is a plain attribute (a property in the real SDK, never a
@@ -79,7 +71,6 @@ class _FakeDevice:
 class _FakeDeviceList:
     def __init__(self, devices):
         self._devices = devices
-        self.stop_event = _FakeStopEvent()
         self.refresh_calls = []
 
     def __iter__(self):
@@ -92,6 +83,19 @@ class _FakeDeviceList:
 class _FakeApi:
     def __init__(self, devices):
         self.devices = _FakeDeviceList(devices)
+        self.monitoring_stopped = False
+
+    def stop_monitoring(self):
+        self.monitoring_stopped = True
+
+
+def test_pyicloud_still_provides_stop_monitoring():
+    """_FakeApi can't notice pyicloud renaming what we call: `devices.stop_event`
+    disappeared in an update, tests stayed green, and every production sync
+    failed after its locations had already been fetched."""
+    from pyicloud import PyiCloudService
+
+    assert callable(PyiCloudService.stop_monitoring)
 
 
 def test_snapshot_devices_reads_location_as_a_property_and_stops_monitor_thread():
@@ -104,7 +108,7 @@ def test_snapshot_devices_reads_location_as_a_property_and_stops_monitor_thread(
     every 5 minutes and is otherwise never stopped - since a fresh PyiCloudService
     is built on every poll, that leaked one live thread per poll, forever.
     _snapshot_devices must read `.location` without calling it, and must stop
-    that thread via `stop_event.set()` once it's done with `.devices`."""
+    that thread via `stop_monitoring()` once it's done with `.devices`."""
     online = _FakeDevice(
         "d1", "MacBook Air", "Mac", {"latitude": 52.5, "longitude": 13.4, "horizontalAccuracy": 5.0}
     )
@@ -131,7 +135,7 @@ def test_snapshot_devices_reads_location_as_a_property_and_stops_monitor_thread(
             "battery_status": None,
         },
     ]
-    assert api.devices.stop_event.was_set is True
+    assert api.monitoring_stopped is True
 
 
 def test_snapshot_devices_reads_battery_from_device_data():
@@ -390,7 +394,7 @@ def test_play_sound_sends_to_the_matching_device_and_stops_monitor_thread(monkey
 
     assert target.play_sound_calls == 1
     assert other.play_sound_calls == 0
-    assert api.devices.stop_event.was_set is True
+    assert api.monitoring_stopped is True
 
 
 def test_play_sound_raises_lookup_error_for_unknown_device(monkeypatch):
@@ -400,7 +404,7 @@ def test_play_sound_raises_lookup_error_for_unknown_device(monkeypatch):
     with pytest.raises(LookupError, match="unknown-id"):
         owner_tracking.play_sound(cfg=None, conn=None, device_id="unknown-id")
     # Still stops the monitor thread even though no device matched.
-    assert api.devices.stop_event.was_set is True
+    assert api.monitoring_stopped is True
 
 
 def test_play_sound_raises_runtime_error_when_not_connected(monkeypatch):

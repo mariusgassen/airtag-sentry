@@ -114,11 +114,10 @@ def _cleanup_api_bridge(api) -> None:
             clear_bridge()
         except Exception:
             logger.debug("Ignoring error while closing pyicloud HSA2 bridge.", exc_info=True)
-    devices_mgr = getattr(api, "_devices", None)
-    stop_event = getattr(devices_mgr, "stop_event", None)
-    if stop_event is not None:
+    stop_monitoring = getattr(api, "stop_monitoring", None)
+    if callable(stop_monitoring):
         try:
-            stop_event.set()
+            stop_monitoring()
         except Exception:
             logger.debug("Ignoring error while stopping pyicloud devices thread.", exc_info=True)
 
@@ -480,7 +479,7 @@ def _snapshot_devices(api) -> list[dict[str, Any]]:
     background thread that re-polls Apple every 5 minutes and is never otherwise
     stopped - since a fresh PyiCloudService is built on every poll (_build_api),
     that leaks one live thread per poll, forever. Collecting everything needed in
-    one pass here, then stopping that thread via stop_event.set() as the very
+    one pass here, then stopping that thread via stop_monitoring() as the very
     last thing (any further .devices access after that restarts it), fixes both.
 
     A third, separate bug (confirmed against the real installed pyicloud source,
@@ -564,7 +563,7 @@ def _snapshot_devices(api) -> list[dict[str, Any]]:
                 }
             )
     finally:
-        api.devices.stop_event.set()
+        api.stop_monitoring()
     logger.info("Fetched %d owner device(s) from Apple, %d with a location.", len(snapshot), available)
     return snapshot
 
@@ -628,7 +627,7 @@ def play_sound(cfg: Config, conn, device_id: str) -> None:
         finally:
             # See _snapshot_devices's docstring: accessing api.devices starts a
             # background re-poll thread that must be stopped explicitly.
-            api.devices.stop_event.set()
+            api.stop_monitoring()
             _cleanup_api_bridge(api)
 
 
