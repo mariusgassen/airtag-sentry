@@ -28,6 +28,25 @@ def test_build_api_wraps_failed_login_with_app_specific_password_hint(monkeypatc
         owner_tracking._build_api("owner@example.com", "wrong-password", "/tmp/unused")
 
 
+@pytest.mark.parametrize("interactive", [True, False])
+def test_build_api_reports_locked_account_and_pauses_background_polls(monkeypatch, interactive):
+    """A locked account is a PyiCloudFailedLoginException subclass, but must not
+    get the app-specific-password hint - and must stop background polls."""
+    from pyicloud.exceptions import PyiCloudAccountLockedException
+
+    class _LockedPyiCloudService:
+        def __init__(self, apple_id, password, cookie_directory=None, with_family=False, accept_terms=False):
+            raise PyiCloudAccountLockedException(-20209, None)
+
+    monkeypatch.setattr("pyicloud.PyiCloudService", _LockedPyiCloudService)
+
+    with pytest.raises(RuntimeError, match="iforgot.apple.com") as excinfo:
+        owner_tracking._build_api("owner@example.com", "pw", "/tmp/unused", interactive=interactive)
+
+    assert isinstance(excinfo.value, owner_tracking.OwnerReauthRequiredError) is not interactive
+    assert "app-specific" not in str(excinfo.value)
+
+
 def test_fetch_owner_device_locations_returns_empty_when_not_connected(monkeypatch):
     monkeypatch.setattr(owner_tracking, "get_owner_apple_credentials", lambda conn: None)
     assert owner_tracking.fetch_owner_device_locations(cfg=None, conn=None) == []

@@ -92,8 +92,15 @@ _pending_started_at: float | None = None
 _login_in_progress_count = 0
 
 
+_ACCOUNT_LOCKED_MESSAGE = (
+    "Apple hat diesen Account aus Sicherheitsgründen gesperrt. Bitte zuerst unter "
+    "https://iforgot.apple.com entsperren und danach hier erneut anmelden."
+)
+
+
 class OwnerReauthRequiredError(RuntimeError):
-    """Raised when a background owner-device poll encounters a 2FA requirement."""
+    """Raised when a background owner-device poll can't continue until the user
+    signs in again (2FA required, or Apple locked the account)."""
 
 
 def _cleanup_api_bridge(api) -> None:
@@ -172,6 +179,7 @@ def _build_api(
     from pyicloud.exceptions import (
         PyiCloud2FARequiredException,
         PyiCloud2SARequiredException,
+        PyiCloudAccountLockedException,
         PyiCloudAuthRequiredException,
         PyiCloudFailedLoginException,
     )
@@ -218,6 +226,12 @@ def _build_api(
                 "Apple-Sitzung abgelaufen – erneute Anmeldung mit 2FA erforderlich."
             ) from exc
         raise
+    except PyiCloudAccountLockedException as exc:
+        # Retrying can't succeed until the user unlocks the account, so a
+        # background poll must pause instead of resubmitting the password to
+        # an already-locked account every cycle.
+        error_cls = RuntimeError if interactive else OwnerReauthRequiredError
+        raise error_cls(_ACCOUNT_LOCKED_MESSAGE) from exc
     except PyiCloudFailedLoginException as exc:
         # Apple's own error here ("-20101: Invalid email/password combination") is
         # the same generic message for a genuinely wrong password AND for the most
